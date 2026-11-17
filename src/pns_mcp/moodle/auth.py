@@ -40,6 +40,7 @@ class MoodleSession:
     sesskey: str
     userid: int
     fullname: str
+    username: str = ""
 
     def close(self) -> None:
         self.client.close()
@@ -99,7 +100,8 @@ def login(base_url: str, username: str, password: str) -> MoodleSession:
         )
 
     fullname = _extract_fullname(dash.text)
-    return MoodleSession(client=client, sesskey=sesskey, userid=int(userid), fullname=fullname)
+    return MoodleSession(client=client, sesskey=sesskey, userid=int(userid), fullname=fullname,
+                         username=username)
 
 
 # TLD — саме ЛІТЕРИ (>=2). Інакше регулярка ловила версії бібліотек із HTML як пошту:
