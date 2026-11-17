@@ -64,7 +64,7 @@ _load_env_file()
 BASE_URL = os.environ.get("PNS_BASE_URL", "https://pns.hneu.edu.ua").rstrip("/")
 _KYIV = ZoneInfo("Europe/Kyiv")
 
-mcp = FastMCP("pns-hneu")
+mcp = FastMCP("pns")
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
 

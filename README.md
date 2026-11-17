@@ -131,7 +131,7 @@ uv sync
 ### 4. Claude Code (CLI, IDE, вкладка Code у десктопі)
 
 ```bash
-claude mcp add pns-hneu -s user -- "<UV>" --directory "<PROJECT>" run pns-mcp
+claude mcp add pns -s user -- "<UV>" --directory "<PROJECT>" run pns-mcp
 ```
 
 `-s user` реєструє сервер для користувача, тобто для всіх проєктів. Перевір так:
@@ -140,7 +140,7 @@ claude mcp add pns-hneu -s user -- "<UV>" --directory "<PROJECT>" run pns-mcp
 claude mcp list
 ```
 
-У списку має бути `pns-hneu: … ✓ Connected`.
+У списку має бути `pns: … ✓ Connected`.
 
 ### 5. Claude Desktop (звичайні чати)
 
@@ -152,14 +152,16 @@ claude mcp list
 | macOS | `~/Library/Application Support/Claude/claude_desktop_config.json` |
 | Linux | офіційної збірки Claude Desktop немає, тож використовуй Claude Code (крок 4) |
 
-Додай `pns-hneu` у `mcpServers`. Якщо в файлі вже є інші ключі, не видаляй їх.
+Спершу **повністю закрий Claude Desktop** (на Windows — і в треї): поки програма відкрита, вона
+перезаписує цей файл і стирає зміни. Потім додай `pns` у `mcpServers`. Якщо в файлі вже є інші
+ключі, не видаляй їх.
 
 macOS:
 
 ```json
 {
   "mcpServers": {
-    "pns-hneu": {
+    "pns": {
       "command": "/Users/<you>/.local/bin/uv",
       "args": ["--directory", "/Users/<you>/pns-mcp", "run", "pns-mcp"]
     }
@@ -172,21 +174,21 @@ Windows: у JSON зворотні слеші подвоюються (або пи
 ```json
 {
   "mcpServers": {
-    "pns-hneu": {
-      "command": "C:\Users\<you>\.local\bin\uv.exe",
-      "args": ["--directory", "C:\Users\<you>\pns-mcp", "run", "pns-mcp"]
+    "pns": {
+      "command": "C:\\Users\\<you>\\.local\\bin\\uv.exe",
+      "args": ["--directory", "C:\\Users\\<you>\\pns-mcp", "run", "pns-mcp"]
     }
   }
 }
 ```
 
-Підстав свої `<UV>` і `<PROJECT>` з кроку 3. Потім **повністю** перезапусти Claude Desktop:
-вийди з програми, а на Windows закрий її ще й у треї. Інструменти з'являться в меню 🔨 у будь-якому
+Підстав свої `<UV>` і `<PROJECT>` з кроку 3, збережи файл і запусти Claude Desktop. Інструменти
+з'являться в меню 🔨 у будь-якому
 новому чаті.
 
-### 6. Скіл pns-hneu (рекомендовано)
+### 6. Скіл pns (рекомендовано)
 
-Скіл у [`skills/pns-hneu`](skills/pns-hneu) вчить Claude складати інструменти в сценарії:
+Скіл у [`skills/pns`](skills/pns) вчить Claude складати інструменти в сценарії:
 розібрати курс, зробити й здати роботу, знайти, що горить, звести дані по кількох акаунтах. Він
 також знає особливості ПНС (де викладачі ховають умови й софт, київський час дедлайнів тощо).
 Без нього сервер працює, але Claude щоразу збирає ці кроки навмання.
@@ -194,13 +196,13 @@ Windows: у JSON зворотні слеші подвоюються (або пи
 **Claude Code** — скопіюй теку в особисті скіли, тоді вона працює в усіх проєктах:
 
 ```bash
-cp -r skills/pns-hneu ~/.claude/skills/
+cp -r skills/pns ~/.claude/skills/
 ```
 
 На Windows (PowerShell):
 
 ```bash
-Copy-Item -Recurse skills\pns-hneu $HOME\.claude\skills\
+Copy-Item -Recurse skills\pns $HOME\.claude\skills\
 ```
 
 **Claude Desktop і claude.ai** — збери архів і завантаж його в **Settings → Capabilities →
@@ -210,7 +212,7 @@ Skills → Upload skill**:
 uv run python scripts/build_skill.py
 ```
 
-Архів з'явиться в `dist/pns-hneu-skill.zip`. Скіли в Desktop і на claude.ai спільні для акаунта
+Архів з'явиться в `dist/pns-skill.zip`. Скіли в Desktop і на claude.ai спільні для акаунта
 Claude, тож він запрацює в усіх чатах.
 
 Після `git pull` повтори копіювання (Claude Code) чи завантаж новий архів (Desktop), щоб
@@ -234,7 +236,7 @@ mkdir -p ~/.claude/agents && cp agents/pns-scout.md ~/.claude/agents/
 New-Item -ItemType Directory -Force $HOME\.claude\agents; Copy-Item agents\pns-scout.md $HOME\.claude\agents\
 ```
 
-Скіл pns-hneu сам доручає агенту великі розбори, коли той встановлений. У звичайних чатах
+Скіл pns сам доручає агенту великі розбори, коли той встановлений. У звичайних чатах
 Claude Desktop і claude.ai субагентів немає. Там ту саму роботу робить інструмент сервера
 `course_overview`: він обходить курс одним викликом, без LLM, тож працює в будь-якому клієнті.
 

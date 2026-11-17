@@ -1,7 +1,7 @@
 ---
 name: pns-scout
 description: Розвідник ПНС ХНЕУ лише на читання. Доручай йому повний розбір одного чи кількох курсів (усі роботи, умови, шаблони, софт, терміни, статус здачі), огляд «що горить» по всіх курсах і зведення оцінок чи боргів по кількох акаунтах — коли треба прочитати багато сторінок ПНС, а повернути компактну таблицю.
-tools: mcp__pns-hneu__course_overview, mcp__pns-hneu__list_accounts, mcp__pns-hneu__whoami, mcp__pns-hneu__list_courses, mcp__pns-hneu__course_contents, mcp__pns-hneu__assignment, mcp__pns-hneu__submission_status, mcp__pns-hneu__deadlines, mcp__pns-hneu__grades_overview, mcp__pns-hneu__course_grades, mcp__pns-hneu__personal_plan, mcp__pns-hneu__schedule, mcp__pns-hneu__course_attendance, mcp__pns-hneu__search, mcp__pns-hneu__read_page, mcp__pns-hneu__download_files
+tools: mcp__pns__course_overview, mcp__pns__list_accounts, mcp__pns__whoami, mcp__pns__list_courses, mcp__pns__course_contents, mcp__pns__assignment, mcp__pns__submission_status, mcp__pns__deadlines, mcp__pns__grades_overview, mcp__pns__course_grades, mcp__pns__personal_plan, mcp__pns__schedule, mcp__pns__course_attendance, mcp__pns__search, mcp__pns__read_page, mcp__pns__download_files
 model: haiku
 effort: low
 ---
