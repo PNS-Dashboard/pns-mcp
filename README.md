@@ -47,33 +47,104 @@ MCP-сервер для ПНС ХНЕУ ([pns.hneu.edu.ua](https://pns.hneu.edu.
 
 ## Встановлення
 
-Потрібен [uv](https://docs.astral.sh/uv/).
+Сервер ставиться **глобально**: він буде доступний у всіх проєктах і чатах Claude Code та в усіх
+чатах Claude Desktop. Не реєструй його на рівні окремого проєкту (`.mcp.json`, `-s project`,
+`-s local`), бо тоді його буде видно лише там.
+
+### 1. Встанови uv
+
+[uv](https://docs.astral.sh/uv/getting-started/installation/) потрібен, щоб запускати сервер.
+
+| ОС | Команда |
+|---|---|
+| Windows | `winget install astral-sh.uv` або `powershell -c "irm https://astral.sh/uv/install.ps1 \| iex"` |
+| macOS | `brew install uv` або `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| Linux | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+
+### 2. Завантаж проєкт і впиши креди
 
 ```bash
-cp .env.example .env    # і впиши PNS_USERNAME / PNS_PASSWORD
+git clone https://github.com/Un0wn3d/pns-mcp.git
+cd pns-mcp
+cp .env.example .env      # Windows (cmd): copy .env.example .env
 uv sync
 ```
 
-### Claude Code
+Відкрий `.env` і впиши `PNS_USERNAME` / `PNS_PASSWORD`. Якщо потрібно, додай інші акаунти й алиаси
+(див. [Кілька акаунтів](#кілька-акаунтів)). Файл `.env` у git не потрапляє.
+
+### 3. Дізнайся два абсолютні шляхи
+
+Вони знадобляться для конфігів нижче:
+
+- `<PROJECT>`: тека проєкту. Виконай у ній `pwd` (macOS/Linux, PowerShell) або `cd` (cmd).
+- `<UV>`: повний шлях до uv: `which uv` (macOS/Linux) або `where uv` (Windows).
+
+Повний шлях до uv потрібен тому, що Claude Desktop запускається не з терміналу і часто не бачить
+твій `PATH`.
+
+### 4. Claude Code (CLI, IDE, вкладка Code у десктопі)
 
 ```bash
-claude mcp add pns-hneu -s user -- uv run --directory C:/Users/Vadim/Desktop/pns-mcp pns-mcp
+claude mcp add pns-hneu -s user -- "<UV>" --directory "<PROJECT>" run pns-mcp
 ```
 
-`-s user` — сервер доступний у всіх проєктах. Креди беруться з `.env` у теці проєкту;
-замість нього можна передати `-e PNS_USERNAME=… -e PNS_PASSWORD=…`.
+`-s user` реєструє сервер для користувача, тобто для всіх проєктів. Перевір так:
 
-### Claude Desktop
+```bash
+claude mcp list
+```
 
-`%APPDATA%\Claude\claude_desktop_config.json`:
+У списку має бути `pns-hneu: … ✓ Connected`.
+
+### 5. Claude Desktop (звичайні чати)
+
+Відкрий файл конфігурації (найпростіше через **Settings → Developer → Edit Config**):
+
+| ОС | Файл |
+|---|---|
+| Windows | `%APPDATA%\Claude\claude_desktop_config.json` |
+| macOS | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| Linux | офіційної збірки Claude Desktop немає, тож використовуй Claude Code (крок 4) |
+
+Додай `pns-hneu` у `mcpServers`. Якщо в файлі вже є інші ключі, не видаляй їх.
+
+macOS:
 
 ```json
 {
   "mcpServers": {
     "pns-hneu": {
-      "command": "uv",
-      "args": ["run", "--directory", "C:/Users/Vadim/Desktop/pns-mcp", "pns-mcp"]
+      "command": "/Users/<you>/.local/bin/uv",
+      "args": ["--directory", "/Users/<you>/pns-mcp", "run", "pns-mcp"]
     }
   }
 }
 ```
+
+Windows: у JSON зворотні слеші подвоюються (або пиши шляхи через `/`):
+
+```json
+{
+  "mcpServers": {
+    "pns-hneu": {
+      "command": "C:\Users\<you>\.local\bin\uv.exe",
+      "args": ["--directory", "C:\Users\<you>\pns-mcp", "run", "pns-mcp"]
+    }
+  }
+}
+```
+
+Підстав свої `<UV>` і `<PROJECT>` з кроку 3. Потім **повністю** перезапусти Claude Desktop:
+вийди з програми, а на Windows закрий її ще й у треї. Інструменти з'являться в меню 🔨 у будь-якому
+новому чаті.
+
+### Примітки
+
+- Креди й акаунти читаються з `.env` у `<PROJECT>`, тож не важливо, в якій теці відкритий чат.
+  Змінні з конфігу MCP (`-e …` у Claude Code чи `"env": {…}` у Desktop) мають пріоритет над `.env`.
+- Код запускається прямо з `<PROJECT>`. Після `git pull` чи зміни `.env` достатньо почати нову
+  сесію Claude Code або перезапустити Desktop. Якщо переносиш теку, онови шлях в обох конфігах.
+- Щоб перевірити роботу, у новому чаті спитай «хто я в ПНС» (інструмент `whoami`).
+- Якщо сервер не стартує, запусти вручну `uv --directory "<PROJECT>" run pns-mcp`: помилки
+  (немає `.env`, невірний логін) будуть видно в терміналі. Вийти можна через Ctrl+C.
