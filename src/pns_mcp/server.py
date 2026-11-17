@@ -22,9 +22,12 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
+from pns_mcp.cabinet import personal_plan as cabinet_plan
+from pns_mcp.cabinet import schedule as cabinet_schedule
 from pns_mcp.moodle import attendance as att
 from pns_mcp.moodle import client as ajax
 from pns_mcp.moodle import grades
+from pns_mcp.moodle import search as search_mod
 from pns_mcp.moodle.assign_page import parse_assign_intro
 from pns_mcp.moodle.auth import BadCredentials, MoodleSession, login
 from pns_mcp.moodle.course_page import parse_course_page
@@ -144,6 +147,32 @@ def deadlines(days_ahead: int = 60) -> list[dict]:
     return _run(go)
 
 
+# ── розклад ───────────────────────────────────────────────────────────────────
+
+@mcp.tool(annotations=READ)
+def schedule(week: int | None = None) -> dict:
+    """Тижневий розклад занять з «Єдиного кабінету» ХНЕУ (cabinet.hneu.edu.ua/schedule/).
+    week=None — поточний тиждень; інший тиждень — його номер (поле week/current_week).
+    days: [{weekday, date, lessons: [{pair, time, subject, type, room, teacher, subgroup}]}]."""
+    def go(s: MoodleSession) -> dict:
+        return cabinet_schedule.fetch_schedule(
+            s.userid, os.environ.get("PNS_USERNAME", ""), week)
+    return _plain(_run(go))
+
+
+# ── індивідуальний план (усі семестри) ────────────────────────────────────────
+
+@mcp.tool(annotations=READ)
+def personal_plan() -> dict:
+    """Індивідуальний план з «Єдиного кабінету» ХНЕУ: оцінки з предметів за ВСІ семестри.
+    semesters: [{semester, n, courses: [{name, grade, grade_raw, hours, credits, teacher, date,
+    kind}]}], новіші семестри першими. kind: exam (екзамен) | zalik (залік) | ""."""
+    def go(s: MoodleSession) -> dict:
+        return cabinet_plan.fetch_personal_plan(
+            s.userid, os.environ.get("PNS_USERNAME", ""))
+    return _plain(_run(go))
+
+
 # ── оцінки ────────────────────────────────────────────────────────────────────
 
 @mcp.tool(annotations=READ)
@@ -198,6 +227,16 @@ def assignment(cmid: int) -> dict:
         text, files, _ = parsed
         return {"text": text, "files": files, "url": f"{BASE_URL}/mod/assign/view.php?id={cmid}"}
     return _run(go)
+
+
+@mcp.tool(annotations=READ)
+def search(query: str, category: str = "core-course-content", my_courses_only: bool = False) -> list[dict]:
+    """Глобальний пошук ПНС (як сторінка «Пошук»). category: core-all (усі),
+    core-course-content (зміст курсу, за замовчуванням), core-courses (курси), core-users (користувачі).
+    my_courses_only=True — лише у курсах, на які записаний студент."""
+    if category not in search_mod.CATEGORIES:
+        raise ValueError(f"category має бути одним із: {', '.join(search_mod.CATEGORIES)}")
+    return _plain(_run(lambda s: search_mod.search(s.client, query, category, my_courses_only)))
 
 
 @mcp.tool(annotations=READ)
