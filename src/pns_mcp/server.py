@@ -4,6 +4,8 @@
     PNS_USERNAME / PNS_PASSWORD                  акаунт за замовчуванням ("default")
     PNS_USERNAME__<NAME> / PNS_PASSWORD__<NAME>  додаткові акаунти, звертання — account="<name>"
     PNS_MAX_PARALLEL                             скільки акаунтів опитувати одночасно (5)
+    PNS_DOWNLOAD_DIR                             куди download_files зберігає файли (~/Downloads/pns-mcp)
+    PNS_MAX_DOWNLOAD_MB                          ліміт розміру одного файлу (500)
     PNS_BASE_URL                                 за замовчуванням https://pns.hneu.edu.ua
 
 Кожен інструмент приймає account: "" — акаунт за замовчуванням, "anna" — один акаунт,
@@ -35,8 +37,11 @@ from pns_mcp.cabinet import personal_plan as cabinet_plan
 from pns_mcp.cabinet import schedule as cabinet_schedule
 from pns_mcp.moodle import attendance as att
 from pns_mcp.moodle import client as ajax
+from pns_mcp.moodle import files as files_mod
 from pns_mcp.moodle import grades
+from pns_mcp.moodle import overview as overview_mod
 from pns_mcp.moodle import search as search_mod
+from pns_mcp.moodle import submission as sub
 from pns_mcp.moodle.assign_page import parse_assign_intro
 from pns_mcp.moodle.auth import BadCredentials, MoodleSession, login
 from pns_mcp.moodle.course_page import parse_course_page
@@ -120,6 +125,8 @@ def _load_aliases() -> tuple[dict[str, list[str]], dict[str, str]]:
 
 _ALIASES, _LOOKUP = _load_aliases()
 _MAX_PARALLEL = max(1, int(os.environ.get("PNS_MAX_PARALLEL") or 5))
+DOWNLOAD_DIR = Path(os.path.expanduser(os.environ.get("PNS_DOWNLOAD_DIR") or "~/Downloads/pns-mcp"))
+_MAX_DOWNLOAD_MB = max(1, int(os.environ.get("PNS_MAX_DOWNLOAD_MB") or 500))
 
 
 def _default_name() -> str:
@@ -461,6 +468,171 @@ def attendance_mark(sessid: int, statusid: str, password: str | None = None, acc
     if label is None:
         raise RuntimeError("ПНС не прийняв відмітку (невірний пароль, статус чи заняття вже закрите)")
     return {"ok": True, "status": label}
+
+
+# ── файли ─────────────────────────────────────────────────────────────────────
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+def download_files(targets: list[str], only: list[str] | None = None, subdir: str = "",
+                   list_only: bool = False, overwrite: bool = False, account: str = "") -> dict:
+    """Скачати файли з ПНС на комп'ютер користувача (у теку завантажень, PNS_DOWNLOAD_DIR,
+    за замовчуванням ~/Downloads/pns-mcp). Нічого не змінює в самому ПНС.
+
+    targets — що качати, кожен елемент один із:
+      * url модуля з course_contents: resource (файл), folder (уся тека), assign (файли умови
+        завдання від викладача, не здані роботи), url (зовнішнє посилання — не качається,
+        повертається в external);
+      * пряме посилання .../pluginfile.php/... ;
+      * просто cmid модуля ("522617").
+    only — лише файли, в імені яких є хоч один із цих фрагментів (без регістру), напр. ["ЛР-06", ".zip"].
+    subdir — підтека всередині теки завантажень, напр. "АКіКМ/ЛР6" (без «..» та абсолютних шляхів).
+    list_only=True — лише показати, що буде скачано, без запису на диск.
+    overwrite=False — існуючий файл не перезаписується, новий отримує суфікс « (1)».
+    account — рівно один акаунт ("" — за замовчуванням).
+
+    Відповідь: {dir, saved: [{name, path, size, source}], listed, external: [{target, name, link}],
+    errors: [{target, error}]}."""
+    name = _single(account)
+    if not targets:
+        raise ValueError("targets порожній — передай url модуля, pluginfile.php чи cmid")
+    dest = files_mod.safe_subdir(DOWNLOAD_DIR, subdir)
+    needles = [n.casefold() for n in (only or []) if n.strip()]
+
+    def go(s: MoodleSession) -> dict:
+        saved, listed, external, errors = [], [], [], []
+        for target in targets:
+            try:
+                found = files_mod.find_files(s.client, str(target), BASE_URL)
+            except files_mod.FileError as e:
+                errors.append({"target": target, "error": str(e)})
+                continue
+            if found.external:
+                external.append({"target": target, "name": found.name, "link": found.external})
+            picked = [f for f in found.files
+                      if not needles or any(n in f["name"].casefold() for n in needles)]
+            if not picked and not found.external:
+                errors.append({"target": target, "error": "файлів не знайдено"
+                               + (" за фільтром only" if found.files else "")})
+            for f in picked:
+                item = {"name": f["name"], "source": found.name or target, "url": f["url"]}
+                if list_only:
+                    listed.append(item)
+                    continue
+                try:
+                    res = files_mod.save_file(s.client, f["url"], dest, BASE_URL, f["name"],
+                                              overwrite, _MAX_DOWNLOAD_MB * 2**20)
+                    saved.append({**res, "source": item["source"]})
+                except (files_mod.FileError, httpx.HTTPError, OSError) as e:
+                    errors.append({"target": f["name"], "error": str(e)})
+        return {"dir": str(dest), "saved": saved, "listed": listed,
+                "external": external, "errors": errors}
+    return _run(name, go)
+
+
+# ── огляд курсу ───────────────────────────────────────────────────────────────
+
+@mcp.tool(annotations=READ)
+def course_overview(course_ids: list[int] | None = None, with_files: bool = True, account: str = "") -> Any:
+    """Повний розбір курсу ОДНИМ викликом — замість десятків course_contents / submission_status /
+    download_files. Для кожної роботи (лабораторна, практична, контрольна, інші завдання):
+    завдання на здачу зі статусом, терміном, оцінкою, зданими файлами, файлами умови й правилом
+    імені файлу (rules); тести; матеріали (умова, приклад, софт, відео) з іменами файлів і
+    зовнішніми посиланнями. Окремо — спільні матеріали курсу (софт, шаблони, література) і
+    текстові мітки з датами (notes). Нічого не змінює в ПНС.
+
+    course_ids — список id курсів; None — усі видимі курси (довго: кілька секунд на курс).
+    with_files=False — без імен файлів у теках і ресурсах (швидше).
+    Матеріали прив'язуються до робіт за номером у назві («ЛР № 6», «ЛР8-9»); те, що не
+    прив'язалось, — у course_materials, тож переглядай і його."""
+    def go(s: MoodleSession) -> list[dict]:
+        ids = course_ids or [c.id for c in ajax.get_all_courses(s) if not c.hidden]
+        out = []
+        for cid in ids:
+            try:
+                out.append(overview_mod.overview(s.client, int(cid), BASE_URL, with_files))
+            except (files_mod.FileError, sub.SubmitError, RuntimeError, httpx.HTTPError) as e:
+                out.append({"course_id": cid, "errors": [{"error": f"{type(e).__name__}: {e}"}]})
+        return out
+    return _each(account, go)
+
+
+# ── здача робіт ───────────────────────────────────────────────────────────────
+
+@mcp.tool(annotations=READ)
+def submission_status(cmid: int, account: str = "") -> Any:
+    """Стан відповіді на завдання (mod/assign): статус роботи й оцінення, кінцевий термін,
+    скільки лишилось часу, вже здані файли, оцінка; can_edit — чи можна зараз здавати/міняти;
+    rules — умова завдання (там часто вимоги до імені файлу, напр. «Прізвище_ЛР6.docx")."""
+    return _each(account, lambda s: sub.status(s.client, cmid))
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confirm: bool = False,
+                      finalize: bool = False, accept_statement: bool = False, account: str = "") -> dict:
+    """Здати роботу в завдання ПНС від імені студента: завантажити локальні файли як відповідь.
+
+    ПОРЯДОК ОБОВ'ЯЗКОВИЙ:
+      1. Виклик з confirm=False (за замовчуванням) — лише ПЕРЕВІРКА, у ПНС нічого не змінюється.
+         Повертає завдання, термін, що вже здано, ліміти, локальні файли та problems.
+      2. Покажи користувачу цей підсумок (яке завдання, які файли, що буде замінено) і отримай
+         від нього явне «так». Без явного підтвердження в чаті confirm=True НЕ викликай.
+      3. Повтори той самий виклик з confirm=True — робота здається.
+
+    cmid — id завдання з course_contents. files — шляхи до файлів на комп'ютері користувача.
+    mode: "replace" — прибрати вже здані файли і покласти нові; "add" — додати до зданих.
+    finalize=True — якщо в завданні є окрема кнопка «Надіслати на оцінювання», натиснути її
+    (після цього змінити роботу зазвичай вже не можна). accept_statement=True — погодитись із
+    заявою про авторство, якщо завдання її вимагає (лише коли користувач погодився).
+    account — рівно один акаунт ("" — за замовчуванням)."""
+    if mode not in ("replace", "add"):
+        raise ValueError('mode має бути "replace" або "add"')
+    if not files:
+        raise ValueError("files порожній — передай шляхи до файлів")
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        before = sub.status(s.client, cmid)
+        form = sub.edit_form(s.client, cmid)
+        local, problems = sub.check_files(files, form, mode)
+        if form.unsupported:
+            problems.append("У формі є інші поля відповіді, які інструмент не заповнює: "
+                            + ", ".join(form.unsupported))
+        plan = {
+            "account": name,
+            "assignment": before["name"],
+            "cmid": cmid,
+            "status": before["status"],
+            "rules": before["rules"],
+            "already_submitted": form.draft_files,
+            "will_remove": form.draft_files if mode == "replace" else [],
+            "will_upload": local,
+            "limits": {"max_files": form.maxfiles, "max_mb": round(form.maxbytes / 2**20, 1) if form.maxbytes else None,
+                       "accepted_types": form.accepted_types or "будь-які"},
+            "needs_finalize": before["needs_finalize"],
+            "problems": problems,
+        }
+        if not confirm:
+            plan["next"] = ("Це лише перевірка. Покажи її користувачу і повтори з confirm=True "
+                            "тільки після його явного підтвердження." if not problems
+                            else "Є проблеми — виправ їх, перш ніж здавати.")
+            return {"submitted": False, **plan}
+        if problems:
+            raise RuntimeError("Не здаю: " + "; ".join(problems))
+        sub.submit(s.client, cmid, form, local, mode, finalize, accept_statement)
+        after = sub.status(s.client, cmid)
+        uploaded = {f["name"] for f in local}
+        missing = sorted(uploaded - set(after["submitted_files"]))
+        return {
+            "submitted": not missing,
+            "assignment": after["name"],
+            "status": after["status"],
+            "submitted_files": after["submitted_files"],
+            "missing_after_submit": missing,
+            "needs_finalize": after["needs_finalize"],
+            "note": ("Файли збережено, але завдання ще чекає «Надіслати на оцінювання» — "
+                     "повтори з finalize=True, якщо користувач цього хоче.") if after["needs_finalize"] else "",
+        }
+    return _run(name, go)
 
 
 # Опис параметра account — у кінець опису кожного читаючого інструмента, що його приймає
