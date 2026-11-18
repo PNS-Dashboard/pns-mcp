@@ -285,15 +285,19 @@ def list_courses(include_hidden: bool = False, account: str = "") -> Any:
 
 
 @mcp.tool(annotations=READ)
-def deadlines(days_ahead: int = 60, account: str = "") -> Any:
-    """Найближчі події календаря ПНС (здача робіт, тести) на days_ahead днів уперед.
+def deadlines(days_ahead: int = 60, days_back: int = 14, account: str = "") -> Any:
+    """Події календаря ПНС (здача робіт, тести) від days_back днів тому до days_ahead уперед.
+    overdue=True — термін минув, а робота досі чекає дії (не здана).
     actionable=False — дію вже виконано (робота здана)."""
     def go(s: MoodleSession) -> list[dict]:
         names = {c.id: c.fullname for c in ajax.get_all_courses(s)}
+        now = datetime.now(tz=_KYIV)
         out = []
-        for d in ajax.get_deadlines(s, days_ahead=max(1, min(180, days_ahead))):
+        for d in ajax.get_deadlines(s, days_ahead=max(1, min(180, days_ahead)),
+                                    days_back=max(0, min(90, days_back))):
             row = _plain(d)
             row["course"] = names.get(d.course_id, "")
+            row["overdue"] = d.due < now and d.actionable
             out.append(row)
         return out
     return _each(account, go)
@@ -396,6 +400,11 @@ def read_page(path: str, max_chars: int = 8000, account: str = "") -> Any:
     інструмента немає. path — шлях на pns.hneu.edu.ua, напр. "/mod/page/view.php?id=123"."""
     if not path.startswith("/") or path.startswith("//"):
         raise ValueError("path має бути шляхом на ПНС, що починається з /")
+    # Сторінка відмітки сама записує присутність уже на GET (автостатус без пароля),
+    # тож «прочитати» її — це вже дія. Відмічатись лише через attendance_options/attendance_mark.
+    if "/mod/attendance/attendance.php" in path.split("?")[0].lower():
+        raise ValueError("Сторінку відмітки не читаю: саме відкриття може відмітити. "
+                         "Відвідуваність — course_attendance, відмітка — attendance_options")
 
     def go(s: MoodleSession) -> dict:
         r = s.client.get(path)

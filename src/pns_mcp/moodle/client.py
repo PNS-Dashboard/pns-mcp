@@ -166,8 +166,12 @@ def get_all_courses(sess: MoodleSession) -> list[Course]:
 
 
 def get_deadlines(sess: MoodleSession, limit: int = 50,
-                  days_ahead: int = CALENDAR_DAYS_AHEAD) -> list[Deadline]:
-    """Найближчі події календаря у вікні [зараз; зараз + days_ahead].
+                  days_ahead: int = CALENDAR_DAYS_AHEAD, days_back: int = 0) -> list[Deadline]:
+    """Події календаря у вікні [зараз - days_back; зараз + days_ahead].
+
+    days_back > 0 — ще й прострочене: action-подія лишається в календарі, доки дію не
+    виконано, тож незданий минулий дедлайн теж приходить. Moodle віддає ≤50 за раз,
+    тому гортаємо сторінками через aftereventid, а не обрізаємо мовчки.
 
     ВЕРХНЯ МЕЖА обов'язкова. Без неї Moodle віддавав перші 50 подій «від сьогодні і
     далі» — а якщо викладач завів повторюваний Zoom (щотижня на рік уперед), уся
@@ -176,11 +180,21 @@ def get_deadlines(sess: MoodleSession, limit: int = 50,
     ghost-purge (див. _sync_schedule) не вмикався ніколи й привиди накопичувались.
     """
     now_dt = datetime.now(tz=timezone.utc)
-    now = int(now_dt.timestamp())
+    frm = int((now_dt - timedelta(days=days_back)).timestamp())
     to = int((now_dt + timedelta(days=days_ahead)).timestamp())
-    raw = _call(sess, "core_calendar_get_action_events_by_timesort",
-                {"timesortfrom": now, "timesortto": to, "limitnum": min(limit, 50)})
-    events = raw.get("events", []) if isinstance(raw, dict) else raw
+    page = min(limit, 50)
+    events: list[dict] = []
+    after = 0
+    for _ in range(20):   # запобіжник: 20 × 50 подій — більше, ніж буває за пів року
+        args = {"timesortfrom": frm, "timesortto": to, "limitnum": page}
+        if after:
+            args["aftereventid"] = after
+        raw = _call(sess, "core_calendar_get_action_events_by_timesort", args)
+        batch = raw.get("events", []) if isinstance(raw, dict) else raw
+        events += batch
+        if len(batch) < page:
+            break
+        after = batch[-1]["id"]
     out: list[Deadline] = []
     for e in events:
         ts = e.get("timesort")
