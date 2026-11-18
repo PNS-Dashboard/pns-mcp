@@ -396,6 +396,11 @@ def read_page(path: str, max_chars: int = 8000, account: str = "") -> Any:
     інструмента немає. path — шлях на pns.hneu.edu.ua, напр. "/mod/page/view.php?id=123"."""
     if not path.startswith("/") or path.startswith("//"):
         raise ValueError("path має бути шляхом на ПНС, що починається з /")
+    # Сторінка відмітки сама записує присутність уже на GET (автостатус без пароля),
+    # тож «прочитати» її — це вже дія. Відмічатись лише через attendance_options/attendance_mark.
+    if "/mod/attendance/attendance.php" in path.split("?")[0].lower():
+        raise ValueError("Сторінку відмітки не читаю: саме відкриття може відмітити. "
+                         "Відвідуваність — course_attendance, відмітка — attendance_options")
 
     def go(s: MoodleSession) -> dict:
         r = s.client.get(path)
