@@ -236,8 +236,26 @@ def step_connect() -> None:
             connect_json(client)
 
 
+def update() -> None:
+    """`uv run pns-mcp-setup --update`: свіжий код з GitHub і залежності, налаштування не чіпає."""
+    say("⬇️ Оновлюю pns-mcp…")
+    r = subprocess.run(["git", "-C", str(PROJECT), "pull", "--ff-only"], capture_output=True, text=True)
+    if r.returncode != 0:
+        say("⚠️ git не зміг оновити: " + (r.stderr or r.stdout).strip()[:300])
+        say("Якщо ти щось міняв у файлах pns-mcp — збережи свої зміни деінде й спробуй ще раз.")
+        sys.exit(1)
+    say(r.stdout.strip() or "Уже найновіша версія.")
+    subprocess.run([uv_path(), "sync", "--directory", str(PROJECT)], check=False)
+    from importlib.metadata import version
+    say(f"✅ Готово, версія {version('pns-mcp')}. Перезапусти Claude (повністю), щоб він її підхопив.")
+
+
 def main() -> None:
-    say("👋 Налаштування pns-mcp — помічника з навчання для ПНС ХНЕУ\n")
+    if "--update" in sys.argv[1:]:
+        update()
+        return
+    from importlib.metadata import version
+    say(f"👋 Налаштування pns-mcp {version('pns-mcp')} — помічника з навчання для ПНС ХНЕУ\n")
     try:
         user, pwd = step_creds()
         if not step_check(user, pwd):

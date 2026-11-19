@@ -209,3 +209,12 @@ def test_current_semester_not_just_newest():
     assert not r["plan_published"] and [x["name"] for x in r["subjects"]] == ["Веб-програмування"]
     assert "ще не опублікував" in r["summary"]
     assert semester.match_course("Математичні основи криптології", {8977: "Матем. основи криптології"}) == 8977
+
+
+def test_update_note_only_when_behind():
+    from pns_mcp import version
+    version._state["behind"] = False
+    assert version.update_note() == ""
+    version._state["behind"] = True
+    assert "--update" in version.update_note()
+    version._state["behind"] = None
