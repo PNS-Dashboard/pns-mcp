@@ -82,8 +82,8 @@ def test_todo_groups_and_text():
               ev("ЛР5", now + timedelta(days=2)), ev("ЛР9", now + timedelta(days=30)),
               ev("ЛР1", now - timedelta(days=3), act=False),                 # здано
               ev("Вхідний", datetime(2022, 9, 17, tzinfo=todo.KYIV))]         # минулий потік
-    plan = {"semesters": [{"semester": "7", "courses": [{"name": "Поточний", "grade": 10, "grade_raw": "10"}]},
-                          {"semester": "6", "courses": [{"name": "Вишмат", "grade": 41, "grade_raw": "41", "kind": "exam"}]}]}
+    plan = {"semesters": [{"semester": "7-й семестр (2026-27 н.р.)", "n": 7, "courses": [{"name": "Поточний", "grade": 10, "grade_raw": "10"}]},
+                          {"semester": "6-й семестр (2025-26 н.р.)", "n": 6, "courses": [{"name": "Вишмат", "grade": 41, "grade_raw": "41", "kind": "exam"}]}]}
     r = todo.build(events, {2: int((now - timedelta(days=1)).timestamp())}, plan, now)
     assert [x["work"] for x in r["late_accepting"]] == ["ЛР4"]
     assert [x["work"] for x in r["late_closed"]] == ["ЛР2"]
@@ -106,7 +106,7 @@ def test_semester_match_card_and_summary():
     assert semester.find_card([{"modules": [{"name": "Силабус", "contents": [
         {"type": "file", "filename": "Тех_карта.xlsx", "fileurl": "u"}]}]}])["name"] == "Тех_карта.xlsx"
     now = datetime(2026, 11, 19, 12, tzinfo=todo.KYIV)
-    plan = {"group": "G", "semesters": [{"semester": "7-й", "courses": [
+    plan = {"group": "G", "semesters": [{"semester": "7-й семестр (2026-27 н.р.)", "n": 7, "courses": [
         {"name": "Веб-програмування", "grade": 24.0, "date": "Станом на 01.11.2026", "kind": "exam", "teacher": "Б."},
         {"name": "Фізичне виховання", "grade": None, "kind": "zalik"}]}]}
     events = [{"course_id": 9720, "name": "ЛР4 завершується", "due": now - timedelta(days=6), "actionable": True},
@@ -143,10 +143,11 @@ def test_setup_write_creds(tmp_path, monkeypatch):
     from pns_mcp import setup
     monkeypatch.setattr(setup, "ENV", tmp_path / ".env")
     monkeypatch.setattr(setup, "PROJECT", tmp_path)
-    (tmp_path / ".env.example").write_text("# коментар\nPNS_USERNAME=\nPNS_PASSWORD=\n# PNS_MAX_PARALLEL=5\n")
+    (tmp_path / ".env.example").write_text("# коментар\nPNS_USERNAME=\nPNS_PASSWORD=\n# PNS_MAX_PARALLEL=5\n",
+                                           encoding="utf-8")
     setup.write_creds("123", "p@ss")
     assert setup.read_env() == {"PNS_USERNAME": "123", "PNS_PASSWORD": "p@ss"}
-    assert "# PNS_MAX_PARALLEL=5" in (tmp_path / ".env").read_text()
+    assert "# PNS_MAX_PARALLEL=5" in (tmp_path / ".env").read_text(encoding="utf-8")
 
 
 def test_agent_files_written_and_user_edits_kept(tmp_path):
@@ -154,11 +155,12 @@ def test_agent_files_written_and_user_edits_kept(tmp_path):
     assert "course_id = 9720" in rules and "pns-dashboard.com" in rules and "account=" not in rules
     assert 'account="katya"' in sync.agent_rules("Веб", 1, "katya")
     sync._write_agent_files(tmp_path, rules)
-    assert (tmp_path / "CLAUDE.md").read_text().startswith(sync.AGENT_MARK)
-    (tmp_path / "AGENTS.md").write_text("мої правила")
+    read = lambda name: (tmp_path / name).read_text(encoding="utf-8")
+    assert read("CLAUDE.md").startswith(sync.AGENT_MARK)
+    (tmp_path / "AGENTS.md").write_text("мої правила", encoding="utf-8")
     sync._write_agent_files(tmp_path, rules + "нове")
-    assert (tmp_path / "AGENTS.md").read_text() == "мої правила"            # переписане людиною — не чіпаємо
-    assert (tmp_path / "CLAUDE.md").read_text().endswith("нове")
+    assert read("AGENTS.md") == "мої правила"                                # переписане людиною — не чіпаємо
+    assert read("CLAUDE.md").endswith("нове")
 
 
 def test_setup_set_env_keeps_other_keys(tmp_path, monkeypatch):
@@ -168,3 +170,57 @@ def test_setup_set_env_keeps_other_keys(tmp_path, monkeypatch):
     setup.set_env({"PNS_USERNAME__KATYA": "2", "PNS_PASSWORD__KATYA": "b", "PNS_ALIASES__KATYA": "Катя"})
     assert setup.read_env() == {"PNS_USERNAME": "1", "PNS_PASSWORD": "a", "PNS_USERNAME__KATYA": "2",
                                 "PNS_PASSWORD__KATYA": "b", "PNS_ALIASES__KATYA": "Катя"}
+
+
+def test_desktop_configs_finds_store_version(tmp_path, monkeypatch):
+    from pns_mcp import setup
+    monkeypatch.setattr(setup, "SYSTEM", "Windows")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    store = tmp_path / "Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude"
+    store.mkdir(parents=True)
+    monkeypatch.setitem(setup.JSON_CLIENTS, "desktop", ("Claude Desktop", tmp_path / "Roaming/Claude/c.json", "mcpServers"))
+    assert setup.desktop_configs() == [store / "claude_desktop_config.json"]   # стандартної теки немає
+    (tmp_path / "Roaming/Claude").mkdir(parents=True)
+    assert len(setup.desktop_configs()) == 2                                    # є обидві — пишемо в обидві
+
+
+def test_course_check_diagnose_and_candidates():
+    from pns_mcp.moodle import semester, text
+    secs = [{"modules": [{"uservisible": True}, {"uservisible": False,
+             "availabilityinfo": "Доступно якщо: Ви належите до групи <strong>6.04.122.010.23.2</strong>"}]}]
+    d = semester.diagnose(secs, False, text.html_to_text)
+    assert (d["items_total"], d["items_visible"]) == (2, 1) and "іншої групи" in " ".join(d["verdict"])
+    assert "немає матеріалів" in " ".join(semester.diagnose([{"modules": []}], False, text.html_to_text)["verdict"])
+    assert "прихований" in " ".join(semester.diagnose([], True, text.html_to_text)["verdict"])
+    c = semester.candidates("штучний інтелект", {1: ("Системи штучного інтелекту", False), 2: ("Веб", True)})
+    assert [x["course_id"] for x in c] == [1]
+
+
+def test_current_semester_not_just_newest():
+    from datetime import datetime
+    from pns_mcp.moodle import semester, todo
+    now = datetime(2026, 11, 19, 12, tzinfo=todo.KYIV)
+    old = [{"semester": "6-й семестр (2025-26 н.р.)", "n": 6, "courses": [{"name": "Старий", "grade": 80}]}]
+    assert todo.current_semester(old, now) is None                       # кабінет не виклав поточний
+    spring = datetime(2027, 3, 1, tzinfo=todo.KYIV)
+    both = [{"semester": "8-й семестр (2026-27 н.р.)", "n": 8}, {"semester": "7-й семестр (2026-27 н.р.)", "n": 7}]
+    assert todo.current_semester(both, now)["n"] == 7 and todo.current_semester(both, spring)["n"] == 8
+    r = semester.build({"semesters": old}, {9720: "Веб-програмування"}, [], {}, now)
+    assert not r["plan_published"] and [x["name"] for x in r["subjects"]] == ["Веб-програмування"]
+    assert "ще не опублікував" in r["summary"]
+    assert semester.match_course("Математичні основи криптології", {8977: "Матем. основи криптології"}) == 8977
+
+
+def test_update_note_only_when_behind():
+    from pns_mcp import version
+    version._state["behind"] = False
+    assert version.update_note() == ""
+    version._state["behind"] = True
+    assert "--update" in version.update_note()
+    version._state["behind"] = None
+
+
+def test_doctor_masks_logins():
+    from pns_mcp import doctor
+    assert doctor.mask("407737") == "40•••7" and "407737" not in doctor.mask("407737")
+    assert doctor.mask("ab") == "•••"

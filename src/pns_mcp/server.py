@@ -57,6 +57,7 @@ from pns_mcp.moodle import text as text_mod
 from pns_mcp.moodle import todo as todo_mod
 from pns_mcp.moodle import semester as semester_mod
 from pns_mcp.moodle.ws import WS
+from pns_mcp import version as version_mod
 
 
 def _load_env_file() -> None:
@@ -94,6 +95,8 @@ INSTRUCTIONS = """\
   часто зсувають терміни, тож дата з ПНС важливіша, а карта — для прогнозу й закономірностей
   (кажи прямо: «за тех. картою — тиждень N (дати), у ПНС термін — …»);
 - «оцінки за роботи» — course_grades; «розклад», «коли пара» — schedule;
+- «на курсі нічого немає», «не бачу предмета» — course_check (знайде й прихований курс, скаже,
+  що закрито і чим);
 - «оцінки за минулі семестри» — personal_plan; «зроби лабу» — sync_course (див. нижче).
 
 Зробити роботу («зроби ЛР 6»): sync_course(course_id) вивантажує курс у робочу теку
@@ -410,8 +413,10 @@ def list_accounts() -> list[dict]:
 
 @tool(annotations=READ)
 def whoami(account: str = "") -> Any:
-    """Під ким залогінений сервер у ПНС: userid і ПІБ."""
-    return _each(account, lambda s: {"userid": s.userid, "fullname": s.fullname, "base_url": BASE_URL})
+    """Під ким залогінений сервер у ПНС: userid і ПІБ, а ще версія pns-mcp і чи є новіша."""
+    return _each(account, lambda s: {"userid": s.userid, "fullname": s.fullname, "base_url": BASE_URL,
+                                     "pns_mcp_version": version_mod.__version__,
+                                     "update": version_mod.update_note() or None})
 
 
 @tool(annotations=READ)
@@ -443,6 +448,14 @@ def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False
     return _each(account, go)
 
 
+def _with_update_note(result: dict) -> dict:
+    """Стара версія — агент скаже про це в тій самій відповіді, яку людина й так читає."""
+    note = version_mod.update_note()
+    if note:
+        result["summary"] = f"{result['summary']}\n\n{note}"
+    return result
+
+
 @tool(annotations=READ)
 def my_semester(account: str = "") -> dict:
     """«Паспорт студента» на поточний семестр — почни з нього розмову про навчання.
@@ -469,7 +482,48 @@ def my_semester(account: str = "") -> dict:
                 return cid, None
         with ThreadPoolExecutor(max_workers=6) as pool:
             cards = dict(pool.map(card, courses))
-        return semester_mod.build(plan, courses, events, cards, now)
+        return _with_update_note(semester_mod.build(plan, courses, events, cards, now))
+    return _run(name, go)
+
+
+@tool(annotations=READ)
+def course_check(subject: str = "", course_id: int = 0, account: str = "") -> dict:
+    """«Курс порожній», «нічого не бачу з предмета», «немає мого предмета» — з'ясувати чому.
+
+    subject — назва, як каже людина; course_id — якщо вже відомий. Шукає курс серед УСІХ, разом
+    із прихованими, рахує, скільки елементів доступно, а скільки закрито й чим (група, дата,
+    оцінка за іншу роботу), і звіряє з індивідуальним планом кабінету. verdict — висновок людською
+    мовою: покажи його, а не сирі цифри."""
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        courses = {c.id: (sync_mod.course_dir_name(c.fullname), c.hidden) for c in _courses(s)}
+        out: dict[str, Any] = {}
+        cid = course_id
+        if subject and not cid:
+            out["candidates"] = semester_mod.candidates(subject, courses)
+            if not out["candidates"]:
+                try:
+                    plan = _plan(s)
+                    cur = todo_mod.current_semester(plan.get("semesters") or [], datetime.now(tz=_KYIV)) or {}
+                    in_plan = [c["name"] for c in cur.get("courses", [])
+                               if semester_mod.similarity(subject, c["name"]) >= 0.4]
+                except Exception:  # noqa: BLE001 — кабінет лежить: скажемо лише про ПНС
+                    in_plan = []
+                out["verdict"] = ([f"Предмет «{in_plan[0]}» є в індивідуальному плані, але курсу з такою назвою "
+                                   "в ПНС у тебе немає: тебе не записали на курс. Напиши викладачу чи в деканат."]
+                                  if in_plan else [f"Ні в ПНС, ні в плані поточного семестру немає нічого схожого на "
+                                                   f"«{subject}». Перевір назву: my_semester покаже всі предмети."])
+                return out
+            cid = out["candidates"][0]["course_id"]
+        if not cid:
+            raise ValueError("Передай subject або course_id")
+        if cid not in courses:
+            return {"course_id": cid, "verdict": ["Цього курсу немає серед твоїх у ПНС — ти на нього не записаний."]}
+        out["course_id"], out["course"] = cid, courses[cid][0]
+        out |= semester_mod.diagnose(_contents(name, s.username, cid),
+                                     courses[cid][1], text_mod.html_to_text)
+        return out
     return _run(name, go)
 
 
@@ -532,7 +586,7 @@ def todo(account: str = "") -> dict:
             plan = _plan(s)
         except Exception:  # noqa: BLE001 — кабінет лежить: без академборгів, summary про це не бреше
             plan = None
-        return todo_mod.build(events, cutoffs, plan, now)
+        return _with_update_note(todo_mod.build(events, cutoffs, plan, now))
     return _run(name, go)
 
 
@@ -857,6 +911,66 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
     return _run(name, go)
 
 
+# ── меню команд (MCP prompts) ─────────────────────────────────────────────────
+# У Claude Desktop — у меню «+» біля поля вводу, в інших клієнтах — як /-команди. Людина
+# обирає дію, а агенту не треба вгадувати, які інструменти кликати й у якому порядку.
+# Однакові для всіх, на відміну від скілів, які кожен налаштовує під себе.
+
+_SUBJECT = "Назва предмета, як ти її кажеш (можна скорочено: «веб», «ЗІ»)"
+
+
+@mcp.prompt(name="what_to_submit", title="🔥 Що здати й борги")
+def p_todo() -> str:
+    """Усе, що чекає здачі, борги й академборги одним списком."""
+    return ("Виклич todo і покажи summary як є. Потім одним-двома реченнями: з чого почати "
+            "(спершу борги, які ще приймають, потім найближчий термін) і чим ти можеш допомогти.")
+
+
+@mcp.prompt(name="my_semester", title="📚 Мій семестр")
+def p_semester() -> str:
+    """Предмети семестру: екзамен чи залік, бали, викладачі, що здати."""
+    return ("Виклич my_semester і покажи summary як є. Додай коротко: де найменше балів відносно "
+            "форми контролю і що з цим робити найближчим часом.")
+
+
+@mcp.prompt(name="subject", title="🎓 Усе по предмету")
+def p_subject(subject: str) -> str:
+    """Предмет цілком: план кабінету, роботи в ПНС, тех. карта, що без терміну."""
+    return f"""Предмет: «{subject}».
+1. my_semester — знайди цей предмет (назви в кабінеті й ПНС різняться, зіставляй за змістом):
+   форма контролю, поточні бали, викладач, course_id.
+2. course_overview([course_id]) — усі роботи з умовами, терміном, статусом і оцінкою.
+3. tech_card(course_id) — скільки дає кожна робота і в який навчальний тиждень за планом.
+Покажи таблицею: робота · термін у ПНС · тиждень за тех. картою · статус · бали.
+Роботи БЕЗ терміну в ПНС винеси окремо й підкажи орієнтир з тех. карти («за планом —
+тиждень N, це дд.мм–дд.мм»): викладачі часто не ставлять терміни, і саме тут усі плутаються.
+Наприкінці: скільки балів уже є і скільки ще можна набрати до сесії."""
+
+
+@mcp.prompt(name="do_lab", title="🧪 Зробити роботу")
+def p_lab(subject: str, work: str = "") -> str:
+    """Підготувати роботу: курс на диск, умова, минула здача, план."""
+    which = f"«{work}»" if work else "найближчу нездану роботу (за todo)"
+    return f"""Предмет «{subject}», робота: {which}.
+1. Знайди course_id (my_semester) і виклич sync_course(course_id).
+2. Прочитай README.md курсу, умову роботи (<робота>/пнс/<завдання>.md і текст файлів поруч),
+   мою минулу здачу (<попередня робота>/пнс/здано/) і відгук викладача.
+3. Познач варіант, вимоги до оформлення й що саме здавати, термін і чи ще приймають.
+4. Склади план роботи й почни її в <робота>/моє/. Кроки, які можу зробити лише я (запустити
+   програму, зняти скриншоти), перелічи окремо.
+Не здавай нічого без мого «так»."""
+
+
+@mcp.prompt(name="exam_prep", title="🎯 До заліку чи екзамену")
+def p_exam(subject: str) -> str:
+    """Скільки балів є, скільки ще можна набрати і що для цього зробити."""
+    return f"""Предмет «{subject}».
+my_semester — поточні бали й форма контролю; tech_card — скільки дає кожен контрольний захід і
+екзамен/залік; course_grades — що вже оцінено. Порахуй: скільки ще можна набрати до сесії, чи
+вистачає на допуск і на бажану оцінку (60 — мінімум, 74 — C, 82 — B, 90 — A), які роботи дадуть
+найбільше балів за найменше часу. Бали з кабінету — «станом на» дату, скажи її."""
+
+
 # Опис параметра account — у кінець опису кожного читаючого інструмента, що його приймає
 # (лише коли акаунтів кілька: з одним це ~4,5 тис. символів шуму в кожному запиті)
 for _tool in mcp._tool_manager.list_tools() if len(_ACCOUNTS) > 1 else []:
@@ -865,6 +979,14 @@ for _tool in mcp._tool_manager.list_tools() if len(_ACCOUNTS) > 1 else []:
 
 
 def main() -> None:
+    # Windows: у Claude Desktop stderr — це pipe у кодуванні cp1252, і перше ж повідомлення
+    # кирилицею (попередження про алиас, лог) роняло сервер ще до старту.
+    for stream in (sys.stderr, sys.stdout):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    version_mod.start_check()
     mcp.run()
 
 

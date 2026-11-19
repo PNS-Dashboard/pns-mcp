@@ -98,4 +98,7 @@ def build(*, provider: Any, issuer_url: str, resource_url: str, credentials: Cre
             continue
         app._tool_manager._tools[name] = tool.model_copy(update={"fn": _bind(tool.fn, credentials),
                                                                  "is_async": True})
+    for name, prompt in server.mcp._prompt_manager._prompts.items():
+        if name != "do_lab":                      # do_lab тримається на sync_course — диск людини
+            app._prompt_manager._prompts[name] = prompt
     return app

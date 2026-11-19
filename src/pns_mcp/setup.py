@@ -149,8 +149,33 @@ def merge_json(path: Path, key: str, entry: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def desktop_configs() -> list[Path]:
+    """Усі місця, де Claude Desktop може тримати конфіг.
+
+    Версія з Microsoft Store (MSIX) не бачить %APPDATA%\\Claude: Windows підміняє їй AppData
+    на %LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming. Пишемо туди, що є; не
+    знайшли жодного — у стандартне місце."""
+    found = []
+    if SYSTEM == "Windows":
+        local = Path(os.environ.get("LOCALAPPDATA", HOME / "AppData/Local"))
+        found += [d / "LocalCache/Roaming/Claude/claude_desktop_config.json"
+                  for d in sorted(local.glob("Packages/Claude_*")) if (d / "LocalCache/Roaming/Claude").is_dir()]
+    std = JSON_CLIENTS["desktop"][1]
+    if std.parent.is_dir() or not found:
+        found.insert(0, std)
+    return found
+
+
 def connect_json(client: str) -> None:
-    title, path, key = JSON_CLIENTS[client]
+    if client == "desktop":
+        for path in desktop_configs():
+            _connect_json_at(client, path)
+        return
+    _connect_json_at(client, JSON_CLIENTS[client][1])
+
+
+def _connect_json_at(client: str, path: Path) -> None:
+    title, _, key = JSON_CLIENTS[client]
     entry = {"command": uv_path(), "args": server_args()}
     if client == "vscode":
         entry = {"type": "stdio", **entry}
@@ -211,8 +236,30 @@ def step_connect() -> None:
             connect_json(client)
 
 
+def update() -> None:
+    """`uv run pns-mcp-setup --update`: свіжий код з GitHub і залежності, налаштування не чіпає."""
+    say("⬇️ Оновлюю pns-mcp…")
+    r = subprocess.run(["git", "-C", str(PROJECT), "pull", "--ff-only"], capture_output=True, text=True)
+    if r.returncode != 0:
+        say("⚠️ git не зміг оновити: " + (r.stderr or r.stdout).strip()[:300])
+        say("Якщо ти щось міняв у файлах pns-mcp — збережи свої зміни деінде й спробуй ще раз.")
+        sys.exit(1)
+    say(r.stdout.strip() or "Уже найновіша версія.")
+    subprocess.run([uv_path(), "sync", "--directory", str(PROJECT)], check=False)
+    from importlib.metadata import version
+    say(f"✅ Готово, версія {version('pns-mcp')}. Перезапусти Claude (повністю), щоб він її підхопив.")
+
+
 def main() -> None:
-    say("👋 Налаштування pns-mcp — помічника з навчання для ПНС ХНЕУ\n")
+    if "--update" in sys.argv[1:]:
+        update()
+        return
+    if "--doctor" in sys.argv[1:]:
+        from pns_mcp import doctor
+        doctor.main()
+        return
+    from importlib.metadata import version
+    say(f"👋 Налаштування pns-mcp {version('pns-mcp')} — помічника з навчання для ПНС ХНЕУ\n")
     try:
         user, pwd = step_creds()
         if not step_check(user, pwd):

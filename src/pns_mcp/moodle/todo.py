@@ -33,6 +33,24 @@ def semester_start(now: datetime) -> datetime:
     return datetime(now.year, 2, 1, tzinfo=KYIV)
 
 
+def current_semester(semesters: list[dict], now: datetime) -> dict | None:
+    """Семестр плану, що йде зараз: підпис із поточним н.р. («(2026-27 н.р.)») і парність
+    (осінь — непарний, весна — парний). None — кабінет його ще не опублікував.
+
+    Брати просто найновіший не можна: перевірка 128 акаунтів (19.11.2026) знайшла 18, у яких
+    кабінет ще не виклав поточний семестр, — тоді «поточними» ставали предмети минулого, а
+    нові (вибіркові тощо) зникали, і агент казав «з цього предмета нічого немає»."""
+    now = now.astimezone(KYIV)
+    ay = now.year if now.month >= 9 else now.year - 1
+    label = f"{ay}-{str(ay + 1)[2:]}"
+    spring = 2 <= now.month <= 8
+    for sem in semesters:
+        n = sem.get("n")
+        if label in (sem.get("semester") or "") and (not isinstance(n, int) or (n % 2 == 0) == spring):
+            return sem
+    return None
+
+
 def _days(n: int) -> str:
     n = abs(n)
     if n % 10 == 1 and n % 100 != 11:
@@ -89,7 +107,9 @@ def build(events: list[dict], cutoffs: dict[int, int], plan: dict | None, now: d
             late.append(row)
 
     debts = []
-    for sem in (plan or {}).get("semesters", [])[1:]:      # [0] — поточний, бали ще набираються
+    sems = (plan or {}).get("semesters", [])
+    cur = current_semester(sems, now)
+    for sem in (x for x in sems if x is not cur):          # у поточному бали ще набираються
         for c in sem.get("courses", []):
             if c.get("grade") is not None and c["grade"] < PASS:
                 debts.append({"semester": sem["semester"], "course": c["name"], "grade": c["grade_raw"],

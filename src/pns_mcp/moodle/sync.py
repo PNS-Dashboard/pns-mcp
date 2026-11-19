@@ -20,7 +20,7 @@ import json
 import re
 import time
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -114,7 +114,9 @@ class Plan:
     def add_file(self, rel: str, url: str, size: int, tm: int, label: str) -> str:
         base, n = rel, 1
         while rel in self.files and _session_url(self.files[rel]["url"]) != _session_url(url):
-            p = Path(base)
+            # PurePosixPath, а не Path: на Windows str(Path) дає «ЛР1\пнс\Умова (1).pdf», і далі
+            # rel.split("/пнс/") падав — знайшов CI на windows-latest
+            p = PurePosixPath(base)
             rel, n = str(p.with_name(f"{p.stem} ({n}){p.suffix}")), n + 1
         self.files[rel] = {"url": url, "size": size or 0, "time": tm or 0, "label": label}
         return rel

@@ -69,12 +69,14 @@ def build(plan: dict, courses: dict[int, str], events: list[dict], cards: dict[i
           now: datetime) -> dict:
     """plan — personal_plan; courses — id → назва в ПНС; events — як для todo.build;
     cards — course_id → ім'я файлу тех. карти чи None."""
-    sem = (plan.get("semesters") or [{}])[0]
+    sem = todo_mod.current_semester(plan.get("semesters") or [], now)
     start = todo_mod.semester_start(now)
     open_ev = [e for e in events if e["actionable"] and e["due"] >= start and e.get("eventtype") != "open"]
     subjects = []
-    for c in sem.get("courses", []):
-        cid = match_course(c["name"], courses)
+    # кабінет ще не виклав поточний семестр — предмети беремо з курсів ПНС (без балів і контролю)
+    rows = sem["courses"] if sem else [{"name": name, "_cid": cid} for cid, name in courses.items()]
+    for c in rows:
+        cid = c["_cid"] if "_cid" in c else match_course(c["name"], courses)
         mine = sorted((e for e in open_ev if e["course_id"] == cid), key=lambda e: e["due"]) if cid else []
         future = [e for e in mine if e["due"] >= now]
         subjects.append({
@@ -86,13 +88,17 @@ def build(plan: dict, courses: dict[int, str], events: list[dict], cards: dict[i
                         if future else "",
             "tech_card": cards.get(cid) if cid else None,
         })
-    text = summary(plan.get("group", ""), sem.get("semester", ""), subjects)
+    label = sem.get("semester", "") if sem else ""
+    text = summary(plan.get("group", ""), label, subjects)
+    if not sem:
+        text = ("⚠️ Кабінет ХНЕУ ще не опублікував поточний семестр, тож предмети взято з курсів ПНС: "
+                "форми контролю й балів поки немає. Курси минулих семестрів тут теж можуть бути.\n\n" + text)
     # викладач, дата балів і найближчий термін уже є в summary — у subjects лише дані для дій
     for s in subjects:
         for k in ("teacher", "points_as_of", "next_due"):
             s.pop(k)
-    return {"group": plan.get("group", ""), "semester": sem.get("semester", ""), "summary": text,
-            "subjects": subjects}
+    return {"group": plan.get("group", ""), "semester": label, "plan_published": bool(sem),
+            "summary": text, "subjects": subjects}
 
 
 def points(n: float) -> str:
@@ -134,3 +140,47 @@ def summary(group: str, semester: str, subjects: list[dict]) -> str:
     out += ["", "_Бали — з кабінету ХНЕУ, оновлюються не щодня. Детально: що здати — todo, "
             "бали за роботи й правила — tech_card, розклад — schedule._"]
     return "\n".join(out)
+
+
+# ── «на курсі нічого немає» ───────────────────────────────────────────────────
+
+def candidates(subject: str, courses: dict[int, tuple[str, bool]], limit: int = 5) -> list[dict]:
+    """Курси, схожі на назву предмета, — разом із прихованими (саме там часто «зник» курс)."""
+    scored = sorted(((similarity(subject, name), cid, name, hidden) for cid, (name, hidden) in courses.items()),
+                    reverse=True)
+    return [{"course_id": cid, "name": name, "hidden": hidden, "match": round(sc, 2)}
+            for sc, cid, name, hidden in scored[:limit] if sc >= 0.4]
+
+
+def diagnose(sections: list[dict], hidden: bool, html_to_text) -> dict:
+    """Чому курс виглядає порожнім: що в ньому є, що закрито і чим саме."""
+    total = visible = 0
+    reasons: dict[str, int] = {}
+    for sec in sections:
+        for m in sec.get("modules", []):
+            total += 1
+            if m.get("uservisible", True):
+                visible += 1
+            elif m.get("availabilityinfo"):
+                why = html_to_text(m["availabilityinfo"])[:160]
+                reasons[why] = reasons.get(why, 0) + 1
+    sec_closed = [html_to_text(s.get("availabilityinfo", ""))[:160] for s in sections
+                  if not s.get("uservisible", True) and s.get("availabilityinfo")]
+    verdict = []
+    if hidden:
+        verdict.append("Курс у ПНС позначений як прихований для тебе — викладач закрив його або курс архівний.")
+    if total == 0:
+        verdict.append("У курсі взагалі немає матеріалів — викладач ще нічого не виклав.")
+    elif visible == 0:
+        verdict.append("Матеріали є, але всі закриті для тебе умовами доступу (див. restricted).")
+    elif visible < total:
+        verdict.append(f"Тобі доступно {visible} з {total} елементів; решта закрита умовами "
+                       "(часто — для іншої групи чи до дати).")
+    else:
+        verdict.append(f"Усі {total} елементів курсу доступні — якщо агент «нічого не бачить», "
+                       "це його помилка: попроси course_overview з цим course_id.")
+    if any("групи" in r or "групування" in r for r in reasons):
+        verdict.append("Частина закрита за групою: це матеріали іншої групи, тобі вони й не мають бути видні.")
+    return {"sections": len(sections), "items_total": total, "items_visible": visible,
+            "restricted": [{"why": w, "items": n} for w, n in sorted(reasons.items(), key=lambda x: -x[1])][:8],
+            "closed_sections": sec_closed[:5], "verdict": verdict}

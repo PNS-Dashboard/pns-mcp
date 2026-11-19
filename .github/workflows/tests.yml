@@ -1,0 +1,30 @@
+# Тести на трьох системах на кожен PR і push у main: помилки Windows досі знаходили друзі,
+# а не ми. Мережі тести не потребують — ПНС і кабінет у них підмінені.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: uv sync --extra connector
+      - name: Lint (помилки імен і імпортів)
+        run: uv run --with ruff ruff check --select F src tests
+      - name: Tests
+        run: uv run --with pytest pytest -q
+      - name: Server starts (stdio, MCP initialize)
+        run: uv run python scripts/smoke.py
