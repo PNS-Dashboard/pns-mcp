@@ -82,8 +82,8 @@ def test_todo_groups_and_text():
               ev("ЛР5", now + timedelta(days=2)), ev("ЛР9", now + timedelta(days=30)),
               ev("ЛР1", now - timedelta(days=3), act=False),                 # здано
               ev("Вхідний", datetime(2022, 9, 17, tzinfo=todo.KYIV))]         # минулий потік
-    plan = {"semesters": [{"semester": "7", "courses": [{"name": "Поточний", "grade": 10, "grade_raw": "10"}]},
-                          {"semester": "6", "courses": [{"name": "Вишмат", "grade": 41, "grade_raw": "41", "kind": "exam"}]}]}
+    plan = {"semesters": [{"semester": "7-й семестр (2026-27 н.р.)", "n": 7, "courses": [{"name": "Поточний", "grade": 10, "grade_raw": "10"}]},
+                          {"semester": "6-й семестр (2025-26 н.р.)", "n": 6, "courses": [{"name": "Вишмат", "grade": 41, "grade_raw": "41", "kind": "exam"}]}]}
     r = todo.build(events, {2: int((now - timedelta(days=1)).timestamp())}, plan, now)
     assert [x["work"] for x in r["late_accepting"]] == ["ЛР4"]
     assert [x["work"] for x in r["late_closed"]] == ["ЛР2"]
@@ -106,7 +106,7 @@ def test_semester_match_card_and_summary():
     assert semester.find_card([{"modules": [{"name": "Силабус", "contents": [
         {"type": "file", "filename": "Тех_карта.xlsx", "fileurl": "u"}]}]}])["name"] == "Тех_карта.xlsx"
     now = datetime(2026, 11, 19, 12, tzinfo=todo.KYIV)
-    plan = {"group": "G", "semesters": [{"semester": "7-й", "courses": [
+    plan = {"group": "G", "semesters": [{"semester": "7-й семестр (2026-27 н.р.)", "n": 7, "courses": [
         {"name": "Веб-програмування", "grade": 24.0, "date": "Станом на 01.11.2026", "kind": "exam", "teacher": "Б."},
         {"name": "Фізичне виховання", "grade": None, "kind": "zalik"}]}]}
     events = [{"course_id": 9720, "name": "ЛР4 завершується", "due": now - timedelta(days=6), "actionable": True},
@@ -192,3 +192,18 @@ def test_course_check_diagnose_and_candidates():
     assert "прихований" in " ".join(semester.diagnose([], True, text.html_to_text)["verdict"])
     c = semester.candidates("штучний інтелект", {1: ("Системи штучного інтелекту", False), 2: ("Веб", True)})
     assert [x["course_id"] for x in c] == [1]
+
+
+def test_current_semester_not_just_newest():
+    from datetime import datetime
+    from pns_mcp.moodle import semester, todo
+    now = datetime(2026, 11, 19, 12, tzinfo=todo.KYIV)
+    old = [{"semester": "6-й семестр (2025-26 н.р.)", "n": 6, "courses": [{"name": "Старий", "grade": 80}]}]
+    assert todo.current_semester(old, now) is None                       # кабінет не виклав поточний
+    spring = datetime(2027, 3, 1, tzinfo=todo.KYIV)
+    both = [{"semester": "8-й семестр (2026-27 н.р.)", "n": 8}, {"semester": "7-й семестр (2026-27 н.р.)", "n": 7}]
+    assert todo.current_semester(both, now)["n"] == 7 and todo.current_semester(both, spring)["n"] == 8
+    r = semester.build({"semesters": old}, {9720: "Веб-програмування"}, [], {}, now)
+    assert not r["plan_published"] and [x["name"] for x in r["subjects"]] == ["Веб-програмування"]
+    assert "ще не опублікував" in r["summary"]
+    assert semester.match_course("Математичні основи криптології", {8977: "Матем. основи криптології"}) == 8977

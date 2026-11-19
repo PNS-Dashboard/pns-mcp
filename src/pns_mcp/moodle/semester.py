@@ -76,12 +76,14 @@ def build(plan: dict, courses: dict[int, str], events: list[dict], cards: dict[i
           now: datetime) -> dict:
     """plan — personal_plan; courses — id → назва в ПНС; events — як для todo.build;
     cards — course_id → ім'я файлу тех. карти чи None."""
-    sem = (plan.get("semesters") or [{}])[0]
+    sem = todo_mod.current_semester(plan.get("semesters") or [], now)
     start = todo_mod.semester_start(now)
     open_ev = [e for e in events if e["actionable"] and e["due"] >= start and e.get("eventtype") != "open"]
     subjects = []
-    for c in sem.get("courses", []):
-        cid = match_course(c["name"], courses)
+    # кабінет ще не виклав поточний семестр — предмети беремо з курсів ПНС (без балів і контролю)
+    rows = sem["courses"] if sem else [{"name": name, "_cid": cid} for cid, name in courses.items()]
+    for c in rows:
+        cid = c["_cid"] if "_cid" in c else match_course(c["name"], courses)
         mine = sorted((e for e in open_ev if e["course_id"] == cid), key=lambda e: e["due"]) if cid else []
         future = [e for e in mine if e["due"] >= now]
         subjects.append({
@@ -93,8 +95,13 @@ def build(plan: dict, courses: dict[int, str], events: list[dict], cards: dict[i
                         if future else "",
             "tech_card": cards.get(cid) if cid else None,
         })
-    return {"group": plan.get("group", ""), "semester": sem.get("semester", ""), "subjects": subjects,
-            "summary": summary(plan.get("group", ""), sem.get("semester", ""), subjects)}
+    label = sem.get("semester", "") if sem else ""
+    text = summary(plan.get("group", ""), label, subjects)
+    if not sem:
+        text = ("⚠️ Кабінет ХНЕУ ще не опублікував поточний семестр, тож предмети взято з курсів ПНС: "
+                "форми контролю й балів поки немає. Курси минулих семестрів тут теж можуть бути.\n\n" + text)
+    return {"group": plan.get("group", ""), "semester": label, "plan_published": bool(sem),
+            "subjects": subjects, "summary": text}
 
 
 def points(n: float) -> str:
