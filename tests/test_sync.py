@@ -114,7 +114,7 @@ def test_semester_match_card_and_summary():
     r = semester.build(plan, courses, events, {9720: "Тех_карта.xlsx"}, now)
     web = r["subjects"][0]
     assert (web["control"], web["to_submit"], web["overdue"], web["course_id"]) == ("екзамен", 2, 1, 9720)
-    assert web["next_due"].startswith("ЛР5: пн 30.11")
+    assert "найближче — ЛР5: пн 30.11" in r["summary"] and "teacher" not in web
     assert "24 бали (на 01.11.2026)" in r["summary"] and "курс у ПНС не знайдено" in r["summary"]
     assert semester.points(1) == "1 бал" and semester.points(11) == "11 балів" and semester.points(36.5) == "36.5 бала"
 

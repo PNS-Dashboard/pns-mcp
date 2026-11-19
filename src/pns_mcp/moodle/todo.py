@@ -95,9 +95,12 @@ def build(events: list[dict], cutoffs: dict[int, int], plan: dict | None, now: d
                 debts.append({"semester": sem["semester"], "course": c["name"], "grade": c["grade_raw"],
                               "kind": {"exam": "екзамен", "zalik": "залік"}.get(c.get("kind"), "")})
 
-    return {"urgent": urgent, "later": later, "late_accepting": late, "late_closed": closed,
-            "academic_debts": debts, "plan_checked": plan is not None,
-            "summary": summary(urgent, later, late, closed, debts, plan is not None)}
+    text = summary(urgent, later, late, closed, debts, plan is not None)
+    # «коли» словами вже є в summary — у списках лишаємо лише те, що треба для наступних дій
+    for r in urgent + later + late + closed:
+        r.pop("when"), r.pop("accepted_until", None)
+    return {"summary": text, "urgent": urgent, "later": later, "late_accepting": late,
+            "late_closed": closed, "academic_debts": debts, "plan_checked": plan is not None}
 
 
 def _line(r: dict) -> str:

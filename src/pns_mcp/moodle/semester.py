@@ -46,13 +46,6 @@ def find_card(sections: list[dict]) -> dict | None:
     return None
 
 
-GUIDE = ("Тех. карта — путівник по предмету: які роботи, скільки балів за кожну і в який "
-         "навчальний тиждень. Викладачі нерідко зсувають терміни, тож дата в ПНС (todo, deadlines) "
-         "важливіша за тиждень у карті. Карту використовуй для прогнозу і закономірностей: що "
-         "наступне, скільки ще можна набрати, коли приблизно контрольна. Кажи прямо: «за тех. "
-         "картою — тиждень N (дати), у ПНС термін — …».")
-
-
 def study_weeks(now: datetime, current_week: int | None, count: int = 18) -> dict:
     """Поточний навчальний тиждень і дати кожного тижня (пн–нд).
 
@@ -93,8 +86,13 @@ def build(plan: dict, courses: dict[int, str], events: list[dict], cards: dict[i
                         if future else "",
             "tech_card": cards.get(cid) if cid else None,
         })
-    return {"group": plan.get("group", ""), "semester": sem.get("semester", ""), "subjects": subjects,
-            "summary": summary(plan.get("group", ""), sem.get("semester", ""), subjects)}
+    text = summary(plan.get("group", ""), sem.get("semester", ""), subjects)
+    # викладач, дата балів і найближчий термін уже є в summary — у subjects лише дані для дій
+    for s in subjects:
+        for k in ("teacher", "points_as_of", "next_due"):
+            s.pop(k)
+    return {"group": plan.get("group", ""), "semester": sem.get("semester", ""), "summary": text,
+            "subjects": subjects}
 
 
 def points(n: float) -> str:
