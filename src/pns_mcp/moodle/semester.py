@@ -136,3 +136,47 @@ def summary(group: str, semester: str, subjects: list[dict]) -> str:
     out += ["", "_Бали — з кабінету ХНЕУ, оновлюються не щодня. Детально: що здати — todo, "
             "бали за роботи й правила — tech_card, розклад — schedule._"]
     return "\n".join(out)
+
+
+# ── «на курсі нічого немає» ───────────────────────────────────────────────────
+
+def candidates(subject: str, courses: dict[int, tuple[str, bool]], limit: int = 5) -> list[dict]:
+    """Курси, схожі на назву предмета, — разом із прихованими (саме там часто «зник» курс)."""
+    scored = sorted(((similarity(subject, name), cid, name, hidden) for cid, (name, hidden) in courses.items()),
+                    reverse=True)
+    return [{"course_id": cid, "name": name, "hidden": hidden, "match": round(sc, 2)}
+            for sc, cid, name, hidden in scored[:limit] if sc >= 0.4]
+
+
+def diagnose(sections: list[dict], hidden: bool, html_to_text) -> dict:
+    """Чому курс виглядає порожнім: що в ньому є, що закрито і чим саме."""
+    total = visible = 0
+    reasons: dict[str, int] = {}
+    for sec in sections:
+        for m in sec.get("modules", []):
+            total += 1
+            if m.get("uservisible", True):
+                visible += 1
+            elif m.get("availabilityinfo"):
+                why = html_to_text(m["availabilityinfo"])[:160]
+                reasons[why] = reasons.get(why, 0) + 1
+    sec_closed = [html_to_text(s.get("availabilityinfo", ""))[:160] for s in sections
+                  if not s.get("uservisible", True) and s.get("availabilityinfo")]
+    verdict = []
+    if hidden:
+        verdict.append("Курс у ПНС позначений як прихований для тебе — викладач закрив його або курс архівний.")
+    if total == 0:
+        verdict.append("У курсі взагалі немає матеріалів — викладач ще нічого не виклав.")
+    elif visible == 0:
+        verdict.append("Матеріали є, але всі закриті для тебе умовами доступу (див. restricted).")
+    elif visible < total:
+        verdict.append(f"Тобі доступно {visible} з {total} елементів; решта закрита умовами "
+                       "(часто — для іншої групи чи до дати).")
+    else:
+        verdict.append(f"Усі {total} елементів курсу доступні — якщо агент «нічого не бачить», "
+                       "це його помилка: попроси course_overview з цим course_id.")
+    if any("групи" in r or "групування" in r for r in reasons):
+        verdict.append("Частина закрита за групою: це матеріали іншої групи, тобі вони й не мають бути видні.")
+    return {"sections": len(sections), "items_total": total, "items_visible": visible,
+            "restricted": [{"why": w, "items": n} for w, n in sorted(reasons.items(), key=lambda x: -x[1])][:8],
+            "closed_sections": sec_closed[:5], "verdict": verdict}

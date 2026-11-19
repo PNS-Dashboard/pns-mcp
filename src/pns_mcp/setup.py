@@ -149,8 +149,33 @@ def merge_json(path: Path, key: str, entry: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def desktop_configs() -> list[Path]:
+    """Усі місця, де Claude Desktop може тримати конфіг.
+
+    Версія з Microsoft Store (MSIX) не бачить %APPDATA%\\Claude: Windows підміняє їй AppData
+    на %LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming. Пишемо туди, що є; не
+    знайшли жодного — у стандартне місце."""
+    found = []
+    if SYSTEM == "Windows":
+        local = Path(os.environ.get("LOCALAPPDATA", HOME / "AppData/Local"))
+        found += [d / "LocalCache/Roaming/Claude/claude_desktop_config.json"
+                  for d in sorted(local.glob("Packages/Claude_*")) if (d / "LocalCache/Roaming/Claude").is_dir()]
+    std = JSON_CLIENTS["desktop"][1]
+    if std.parent.is_dir() or not found:
+        found.insert(0, std)
+    return found
+
+
 def connect_json(client: str) -> None:
-    title, path, key = JSON_CLIENTS[client]
+    if client == "desktop":
+        for path in desktop_configs():
+            _connect_json_at(client, path)
+        return
+    _connect_json_at(client, JSON_CLIENTS[client][1])
+
+
+def _connect_json_at(client: str, path: Path) -> None:
+    title, _, key = JSON_CLIENTS[client]
     entry = {"command": uv_path(), "args": server_args()}
     if client == "vscode":
         entry = {"type": "stdio", **entry}
