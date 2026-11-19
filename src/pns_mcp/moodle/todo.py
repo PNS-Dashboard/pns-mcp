@@ -84,9 +84,32 @@ def clean_name(name: str) -> str:
     return re.sub(r"\s+", " ", _SUFFIX.sub("", name)).strip()
 
 
-def build(events: list[dict], cutoffs: dict[int, int], plan: dict | None, now: datetime) -> dict:
+_YEAR = 365 * 86400
+
+
+def no_due_candidates(assignments: list[dict], current_courses: set[int], now: datetime) -> list[dict]:
+    """Завдання без терміну з предметів поточного семестру — ті, що «губляться».
+
+    Календар ПНС їх не знає, тож todo їх не бачив. Курси переюзаються, і в них лежать
+    завдання давніх потоків без терміну (Writing 1 з 2021-го), тому відкидаємо ті, що не
+    чіпали понад рік до початку семестру і не відкривались для здачі в ньому.
+    ponytail: евристика за датами; точніше — лише за умовою кожного завдання."""
+    start = semester_start(now).timestamp()
+    out = []
+    for a in assignments:
+        if a.get("duedate") or a.get("nosubmissions") or a.get("course") not in current_courses:
+            continue
+        stale = (a.get("timemodified") or 0) < start - _YEAR and (a.get("allowsubmissionsfromdate") or 0) < start
+        if not stale:
+            out.append(a)
+    return out
+
+
+def build(events: list[dict], cutoffs: dict[int, int], plan: dict | None, now: datetime,
+          no_due: list[dict] | None = None) -> dict:
     """events: {course, name, due: datetime, module, instance, url, actionable, eventtype}.
-    cutoffs: assign instance → cutoffdate (unix, 0 — немає). plan — з personal_plan або None."""
+    cutoffs: assign instance → cutoffdate (unix, 0 — немає). plan — з personal_plan або None.
+    no_due: незданi завдання без терміну {course, work, url}."""
     start = semester_start(now)
     urgent, later, late, closed = [], [], [], []
     for e in sorted(events, key=lambda e: e["due"]):
@@ -115,12 +138,14 @@ def build(events: list[dict], cutoffs: dict[int, int], plan: dict | None, now: d
                 debts.append({"semester": sem["semester"], "course": c["name"], "grade": c["grade_raw"],
                               "kind": {"exam": "екзамен", "zalik": "залік"}.get(c.get("kind"), "")})
 
-    text = summary(urgent, later, late, closed, debts, plan is not None)
+    no_due = no_due or []
+    text = summary(urgent, later, late, closed, debts, plan is not None, no_due)
     # «коли» словами вже є в summary — у списках лишаємо лише те, що треба для наступних дій
     for r in urgent + later + late + closed:
         r.pop("when"), r.pop("accepted_until", None)
     return {"summary": text, "urgent": urgent, "later": later, "late_accepting": late,
-            "late_closed": closed, "academic_debts": debts, "plan_checked": plan is not None}
+            "late_closed": closed, "no_due_date": no_due, "academic_debts": debts,
+            "plan_checked": plan is not None}
 
 
 def _line(r: dict) -> str:
@@ -128,7 +153,7 @@ def _line(r: dict) -> str:
     return f"- **{r['course']}** — {r['work']}{kind}: {r['when']}"
 
 
-def summary(urgent, later, late, closed, debts, plan_checked: bool) -> str:
+def summary(urgent, later, late, closed, debts, plan_checked: bool, no_due: list[dict] | None = None) -> str:
     out = []
     if late:
         out += ["### ⚠️ Борги цього семестру (ще приймають)"]
@@ -143,13 +168,15 @@ def summary(urgent, later, late, closed, debts, plan_checked: bool) -> str:
         out += ["### ⛔ Термін вийшов, ПНС уже не приймає",
                 *[_line(r) for r in closed],
                 "Спитай викладача про перездачу або пошукай у курсі завдання для прострочених.", ""]
+    if no_due:
+        out += ["### ❓ Не здано, а термін викладач не вказав",
+                *[f"- **{r['course']}** — {r['work']}" for r in no_due],
+                "Орієнтир — тиждень за тех. картою (tech_card) або спитай викладача, до коли.", ""]
     if debts:
         out += ["### 🎓 Академборги минулих семестрів",
                 *[f"- **{d['course']}** ({d['kind']}, {d['semester']}): {d['grade']}" for d in debts], ""]
     elif plan_checked:
         out += ["🎓 Академборгів з минулих семестрів немає.", ""]
-    if not (late or urgent or later or closed):
-        out.insert(0, "✅ Зараз нічого здавати не треба: усе з термінами здано.\n")
-    out.append("_Роботи без терміну в календар ПНС не потрапляють: їх видно в README курсу після "
-               "sync_course або в course_overview._")
+    if not (late or urgent or later or closed or no_due):
+        out.insert(0, "✅ Зараз нічого здавати не треба: усе здано.\n")
     return "\n".join(out).strip()
