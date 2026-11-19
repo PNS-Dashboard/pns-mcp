@@ -18,7 +18,7 @@ try:
 except PackageNotFoundError:  # pragma: no cover — запуск без встановлення
     __version__ = "0"
 
-_state: dict[str, str | bool | None] = {"behind": None, "checked": False}
+_state: dict[str, str | bool | None] = {"behind": None, "checked": False, "branch": None}
 
 
 def _git(*args: str, timeout: float = 8.0) -> str:
@@ -28,8 +28,10 @@ def _git(*args: str, timeout: float = 8.0) -> str:
 
 def _check() -> None:
     try:
-        if _git("rev-parse", "--abbrev-ref", "HEAD") != "main":
-            return                                  # робоча гілка розробника — не нагадуємо
+        branch = _git("rev-parse", "--abbrev-ref", "HEAD")
+        if branch != "main":
+            _state["branch"] = branch               # робоча гілка розробника — не нагадуємо
+            return
         local = _git("rev-parse", "HEAD")
         remote = _git("ls-remote", "origin", "refs/heads/main", timeout=10).split()[0]
         _state["behind"] = local != remote and not _is_ancestor(remote, local)

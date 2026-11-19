@@ -254,6 +254,10 @@ def main() -> None:
     if "--update" in sys.argv[1:]:
         update()
         return
+    if "--doctor" in sys.argv[1:]:
+        from pns_mcp import doctor
+        doctor.main()
+        return
     from importlib.metadata import version
     say(f"👋 Налаштування pns-mcp {version('pns-mcp')} — помічника з навчання для ПНС ХНЕУ\n")
     try:

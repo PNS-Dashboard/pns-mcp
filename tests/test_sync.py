@@ -218,3 +218,9 @@ def test_update_note_only_when_behind():
     version._state["behind"] = True
     assert "--update" in version.update_note()
     version._state["behind"] = None
+
+
+def test_doctor_masks_logins():
+    from pns_mcp import doctor
+    assert doctor.mask("407737") == "40•••7" and "407737" not in doctor.mask("407737")
+    assert doctor.mask("ab") == "•••"
