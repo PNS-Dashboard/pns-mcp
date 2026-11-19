@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 240" width="880" height="240">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#231f23"/>
+      <stop offset="1" stop-color="#151215"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.2" cy="0.35" r="0.6">
+      <stop offset="0" stop-color="#c9a86a" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#c9a86a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="880" height="240" rx="20" fill="url(#bg)"/>
+  <rect width="880" height="240" rx="20" fill="url(#glow)"/>
+  <rect x="0.5" y="0.5" width="879" height="239" rx="19.5" fill="none" stroke="#c9a86a" stroke-opacity="0.35"/>
+
+  <g transform="translate(64 64) scale(3.5)">
+    <rect x="11.5" y="11.5" width="14" height="14" rx="3.6" fill="#8a7245"/>
+    <rect x="7" y="7" width="14" height="14" rx="3.6" fill="#c9a86a"/>
+  </g>
+
+  <g font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <text x="232" y="112" font-size="54" font-weight="700" fill="#f4efe6">pns-mcp</text>
+    <text x="234" y="152" font-size="21" fill="#c9a86a">ПНС ХНЕУ для твого ШІ-агента</text>
+    <text x="234" y="186" font-size="16" fill="#a39b8f">курси · дедлайни · оцінки · робоча тека для лаб · здача</text>
+  </g>
+</svg>
