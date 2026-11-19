@@ -429,7 +429,8 @@ def course_check(subject: str = "", course_id: int = 0, account: str = "") -> di
             if not out["candidates"]:
                 try:
                     plan = cabinet_plan.fetch_personal_plan(s.userid, s.username)
-                    in_plan = [c["name"] for c in (plan.get("semesters") or [{}])[0].get("courses", [])
+                    cur = todo_mod.current_semester(plan.get("semesters") or [], datetime.now(tz=_KYIV)) or {}
+                    in_plan = [c["name"] for c in cur.get("courses", [])
                                if semester_mod.similarity(subject, c["name"]) >= 0.4]
                 except Exception:  # noqa: BLE001 — кабінет лежить: скажемо лише про ПНС
                     in_plan = []
