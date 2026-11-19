@@ -143,10 +143,11 @@ def test_setup_write_creds(tmp_path, monkeypatch):
     from pns_mcp import setup
     monkeypatch.setattr(setup, "ENV", tmp_path / ".env")
     monkeypatch.setattr(setup, "PROJECT", tmp_path)
-    (tmp_path / ".env.example").write_text("# коментар\nPNS_USERNAME=\nPNS_PASSWORD=\n# PNS_MAX_PARALLEL=5\n")
+    (tmp_path / ".env.example").write_text("# коментар\nPNS_USERNAME=\nPNS_PASSWORD=\n# PNS_MAX_PARALLEL=5\n",
+                                           encoding="utf-8")
     setup.write_creds("123", "p@ss")
     assert setup.read_env() == {"PNS_USERNAME": "123", "PNS_PASSWORD": "p@ss"}
-    assert "# PNS_MAX_PARALLEL=5" in (tmp_path / ".env").read_text()
+    assert "# PNS_MAX_PARALLEL=5" in (tmp_path / ".env").read_text(encoding="utf-8")
 
 
 def test_agent_files_written_and_user_edits_kept(tmp_path):
@@ -154,11 +155,12 @@ def test_agent_files_written_and_user_edits_kept(tmp_path):
     assert "course_id = 9720" in rules and "pns-dashboard.com" in rules and "account=" not in rules
     assert 'account="katya"' in sync.agent_rules("Веб", 1, "katya")
     sync._write_agent_files(tmp_path, rules)
-    assert (tmp_path / "CLAUDE.md").read_text().startswith(sync.AGENT_MARK)
-    (tmp_path / "AGENTS.md").write_text("мої правила")
+    read = lambda name: (tmp_path / name).read_text(encoding="utf-8")
+    assert read("CLAUDE.md").startswith(sync.AGENT_MARK)
+    (tmp_path / "AGENTS.md").write_text("мої правила", encoding="utf-8")
     sync._write_agent_files(tmp_path, rules + "нове")
-    assert (tmp_path / "AGENTS.md").read_text() == "мої правила"            # переписане людиною — не чіпаємо
-    assert (tmp_path / "CLAUDE.md").read_text().endswith("нове")
+    assert read("AGENTS.md") == "мої правила"                                # переписане людиною — не чіпаємо
+    assert read("CLAUDE.md").endswith("нове")
 
 
 def test_setup_set_env_keeps_other_keys(tmp_path, monkeypatch):
