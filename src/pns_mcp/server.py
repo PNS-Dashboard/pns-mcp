@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import threading
+from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -197,8 +198,16 @@ def _default_name() -> str:
     return DEFAULT if DEFAULT in _ACCOUNTS else next(iter(_ACCOUNTS))
 
 
+# Серверний режим (hosted.py): акаунт визначає токен підключення, а не параметр account —
+# людина бачить лише свій ПНС, хоч би що агент передав у account.
+HOSTED_ACCOUNT: ContextVar[str | None] = ContextVar("pns_hosted_account", default=None)
+
+
 def _resolve(account: str) -> tuple[list[str], bool]:
     """account → (імена, чи це запит до кількох). "" — за замовчуванням, "all" — усі."""
+    hosted = HOSTED_ACCOUNT.get()
+    if hosted:
+        return [hosted], False
     raw = _key(account or "")
     if not raw:
         return [_default_name()], False
@@ -248,7 +257,7 @@ def _new_session(name: str) -> MoodleSession:
 def _run(name: str, fn: Callable[[MoodleSession], T]) -> T:
     """Виконати fn із живою сесією акаунта; протухла → перелогін і ще одна спроба.
     Кожен акаунт має свій lock, тож різні акаунти працюють паралельно."""
-    with _locks[name]:
+    with _locks.setdefault(name, threading.Lock()):
         for attempt in range(2):
             sess = _sessions.get(name)
             if sess is None:

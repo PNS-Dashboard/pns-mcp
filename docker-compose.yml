@@ -1,0 +1,35 @@
+# Конектор ПНС для Claude/ChatGPT — окремо від усього іншого.
+#   cp connector.env.example connector.env   # впиши секрет і адресу
+#   docker compose up -d --build              # лише конектор на 127.0.0.1:8100
+#   docker compose --profile https up -d      # + Caddy з HTTPS, якщо на сервері більше нічого немає на 80/443
+services:
+  connector:
+    build: .
+    env_file: ./connector.env
+    environment:
+      CONNECTOR_DB: /data/connector.db
+    volumes:
+      - connector-data:/data
+    ports:
+      - "127.0.0.1:8100:8100"
+    pids_limit: 128
+    restart: unless-stopped
+
+  caddy:
+    profiles: ["https"]
+    image: caddy:2.11-alpine
+    env_file: ./connector.env
+    # домен — з connector.env ($$ — щоб compose не підставляв сам)
+    command: ["sh", "-c", "caddy reverse-proxy --from \"$$CONNECTOR_DOMAIN\" --to connector:8100"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+    depends_on:
+      - connector
+    restart: unless-stopped
+
+volumes:
+  connector-data:
+  caddy-data:
