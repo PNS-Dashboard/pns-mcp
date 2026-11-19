@@ -4,6 +4,7 @@
     PNS_USERNAME / PNS_PASSWORD                  акаунт за замовчуванням ("default")
     PNS_USERNAME__<NAME> / PNS_PASSWORD__<NAME>  додаткові акаунти, звертання — account="<name>"
     PNS_MAX_PARALLEL                             скільки акаунтів опитувати одночасно (5)
+    PNS_CACHE_TTL                                секунд кешу курсів, календаря й плану (120; 0 — вимкнено)
     PNS_DOWNLOAD_DIR                             куди download_files зберігає файли (~/Downloads/pns-mcp)
     PNS_MAX_DOWNLOAD_MB                          ліміт розміру одного файлу (500)
     PNS_COURSES_DIR                              куди sync_course вивантажує курси (~/ПНС)
@@ -20,10 +21,13 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
+import json
 import os
 import re
 import sys
 import threading
+import time
 from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -88,7 +92,8 @@ INSTRUCTIONS = """\
 - «скільки балів за ЛР», «скільки треба до допуску/заліку», «що далі з предмета» — tech_card
   (розділ «Накопичування балів») разом із поточними балами з my_semester; порахуй, скільки
   ще можна набрати і чого не вистачає. Тех. карта — путівник і план по тижнях: викладачі
-  часто зсувають терміни, тож дата з ПНС важливіша, а карта — для прогнозу й закономірностей;
+  часто зсувають терміни, тож дата з ПНС важливіша, а карта — для прогнозу й закономірностей
+  (кажи прямо: «за тех. картою — тиждень N (дати), у ПНС термін — …»);
 - «оцінки за роботи» — course_grades; «розклад», «коли пара» — schedule;
 - «на курсі нічого немає», «не бачу предмета» — course_check (знайде й прихований курс, скаже,
   що закрито і чим);
@@ -123,6 +128,25 @@ INSTRUCTIONS = """\
 
 mcp = FastMCP("pns", instructions=INSTRUCTIONS)
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
+
+
+def _compact(obj: Any) -> str:
+    """Відповідь інструмента — JSON без відступів і \\u-екранування: FastMCP за замовчуванням
+    пише indent=2, а це на третину більше токенів на кожну відповідь."""
+    return json.dumps(_plain(obj), ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def tool(**kw: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """@mcp.tool, що віддає компактний JSON. Сама функція лишається як є (для тестів і
+    внутрішніх викликів): у FastMCP реєструється обгортка з тим самим підписом."""
+    def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        def run(*args: Any, **kwargs: Any) -> Any:
+            out = fn(*args, **kwargs)
+            return out if isinstance(out, str) else _compact(out)
+        mcp.tool(structured_output=False, **kw)(run)
+        return fn
+    return deco
 
 
 # ── акаунти ───────────────────────────────────────────────────────────────────
@@ -238,6 +262,49 @@ class SessionExpired(RuntimeError):
 
 
 _sessions: dict[str, MoodleSession] = {}
+
+# ── короткий кеш ──────────────────────────────────────────────────────────────
+# my_semester, todo, deadlines і tech_card в одній розмові тягнуть ті самі курси, календар
+# і план з кабінету. Кеш на пару хвилин робить другий виклик миттєвим і не смикає ПНС.
+CACHE_TTL = float(os.environ.get("PNS_CACHE_TTL") or 120)
+_cache: dict[tuple, tuple[float, Any]] = {}
+
+
+def _cached(user: str, key: tuple, fn: Callable[[], T]) -> T:
+    """fn() з кешу на CACHE_TTL секунд; user — логін ПНС, щоб акаунти не змішувались."""
+    k, now = (user, *key), time.monotonic()
+    hit = _cache.get(k)
+    if hit and now - hit[0] < CACHE_TTL:
+        return hit[1]
+    if len(_cache) > 2000:   # ponytail: грубе прибирання; LRU — якщо в конектора будуть тисячі людей
+        _cache.clear()
+    value = fn()
+    _cache[k] = (now, value)
+    return value
+
+
+def _forget(user: str) -> None:
+    """Після здачі роботи — свіжі дані: календар і статуси змінились."""
+    for k in [k for k in _cache if k[0] == user]:
+        _cache.pop(k, None)
+
+
+def _courses(s: MoodleSession) -> list:
+    return _cached(s.username, ("courses",), lambda: ajax.get_all_courses(s))
+
+
+def _deadlines(s: MoodleSession, days_ahead: int, days_back: int) -> list:
+    return _cached(s.username, ("deadlines", days_ahead, days_back),
+                   lambda: ajax.get_deadlines(s, days_ahead=days_ahead, days_back=days_back))
+
+
+def _plan(s: MoodleSession) -> dict:
+    return _cached(s.username, ("plan",), lambda: cabinet_plan.fetch_personal_plan(s.userid, s.username))
+
+
+def _contents(name: str, user: str, course_id: int) -> list:
+    return _cached(user, ("contents", course_id),
+                   lambda: _ws(name).call("core_course_get_contents", courseid=course_id))
 _locks: dict[str, threading.Lock] = {name: threading.Lock() for name in _ACCOUNTS}
 T = TypeVar("T")
 
@@ -330,7 +397,7 @@ ACCOUNT_DOC = ('account: "" — акаунт за замовчуванням, "n
 
 # ── акаунти й профіль ─────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def list_accounts() -> list[dict]:
     """Налаштовані акаунти ПНС (імена для параметра account) і чи є вже жива сесія.
     Паролі не повертаються."""
@@ -338,13 +405,13 @@ def list_accounts() -> list[dict]:
     out = []
     for name, (user, _) in _ACCOUNTS.items():
         s = _sessions.get(name)
-        out.append({"account": name, "aliases": _ALIASES[name], "username": user,
+        out.append({"account": name, "aliases": _ALIASES.get(name, []), "username": user,
                     "default": name == default,
                     "logged_in": s is not None, "fullname": s.fullname if s else None})
     return out
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def whoami(account: str = "") -> Any:
     """Під ким залогінений сервер у ПНС: userid і ПІБ, а ще версія pns-mcp і чи є новіша."""
     return _each(account, lambda s: {"userid": s.userid, "fullname": s.fullname, "base_url": BASE_URL,
@@ -352,15 +419,15 @@ def whoami(account: str = "") -> Any:
                                      "update": version_mod.update_note() or None})
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def list_courses(include_hidden: bool = False, account: str = "") -> Any:
     """Усі курси, на які зарахований студент (id — moodle id для інших інструментів).
     include_hidden=True — разом з архівними/прихованими."""
     return _each(account, lambda s: _plain(
-        [c for c in ajax.get_all_courses(s) if include_hidden or not c.hidden]))
+        [c for c in _courses(s) if include_hidden or not c.hidden]))
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False, account: str = "") -> Any:
     """Сирі події календаря ПНС (здача робіт, тести) від days_back днів тому до days_ahead уперед.
     На «що здати / які борги» краще todo: там уже розкладено по групах.
@@ -368,11 +435,10 @@ def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False
     actionable=False — дію вже виконано (робота здана).
     Zoom-пари за замовчуванням прибрано (їх десятки, розклад — у schedule); with_zoom=True — повернути."""
     def go(s: MoodleSession) -> list[dict]:
-        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in ajax.get_all_courses(s)}
+        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in _courses(s)}
         now = datetime.now(tz=_KYIV)
         out = []
-        for d in ajax.get_deadlines(s, days_ahead=max(1, min(180, days_ahead)),
-                                    days_back=max(0, min(90, days_back))):
+        for d in _deadlines(s, max(1, min(180, days_ahead)), max(0, min(90, days_back))):
             if d.modulename == "zoom" and not with_zoom:
                 continue
             out.append({"course": names.get(d.course_id, ""), "course_id": d.course_id, "name": d.name,
@@ -390,7 +456,7 @@ def _with_update_note(result: dict) -> dict:
     return result
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def my_semester(account: str = "") -> dict:
     """«Паспорт студента» на поточний семестр — почни з нього розмову про навчання.
 
@@ -401,17 +467,16 @@ def my_semester(account: str = "") -> dict:
 
     def go(s: MoodleSession) -> dict:
         now = datetime.now(tz=_KYIV)
-        plan = cabinet_plan.fetch_personal_plan(s.userid, s.username)
-        courses = {c.id: sync_mod.course_dir_name(c.fullname) for c in ajax.get_all_courses(s) if not c.hidden}
+        plan = _plan(s)
+        courses = {c.id: sync_mod.course_dir_name(c.fullname) for c in _courses(s) if not c.hidden}
         back = (now - todo_mod.semester_start(now)).days + 1
         events = [{"course_id": d.course_id, "name": d.name, "due": d.due, "actionable": d.actionable,
                    "eventtype": d.eventtype}
-                  for d in ajax.get_deadlines(s, days_ahead=180, days_back=back) if d.modulename != "zoom"]
-        ws = _ws(name)
+                  for d in _deadlines(s, 180, back) if d.modulename != "zoom"]
 
         def card(cid: int) -> tuple[int, str | None]:
             try:
-                found = semester_mod.find_card(ws.call("core_course_get_contents", courseid=cid))
+                found = semester_mod.find_card(_contents(name, s.username, cid))
                 return cid, found["name"] if found else None
             except Exception:  # noqa: BLE001 — не вдалось глянути курс: «не знайдено», решта працює
                 return cid, None
@@ -421,7 +486,7 @@ def my_semester(account: str = "") -> dict:
     return _run(name, go)
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def course_check(subject: str = "", course_id: int = 0, account: str = "") -> dict:
     """«Курс порожній», «нічого не бачу з предмета», «немає мого предмета» — з'ясувати чому.
 
@@ -432,14 +497,14 @@ def course_check(subject: str = "", course_id: int = 0, account: str = "") -> di
     name = _single(account)
 
     def go(s: MoodleSession) -> dict:
-        courses = {c.id: (sync_mod.course_dir_name(c.fullname), c.hidden) for c in ajax.get_all_courses(s)}
+        courses = {c.id: (sync_mod.course_dir_name(c.fullname), c.hidden) for c in _courses(s)}
         out: dict[str, Any] = {}
         cid = course_id
         if subject and not cid:
             out["candidates"] = semester_mod.candidates(subject, courses)
             if not out["candidates"]:
                 try:
-                    plan = cabinet_plan.fetch_personal_plan(s.userid, s.username)
+                    plan = _plan(s)
                     cur = todo_mod.current_semester(plan.get("semesters") or [], datetime.now(tz=_KYIV)) or {}
                     in_plan = [c["name"] for c in cur.get("courses", [])
                                if semester_mod.similarity(subject, c["name"]) >= 0.4]
@@ -456,23 +521,23 @@ def course_check(subject: str = "", course_id: int = 0, account: str = "") -> di
         if cid not in courses:
             return {"course_id": cid, "verdict": ["Цього курсу немає серед твоїх у ПНС — ти на нього не записаний."]}
         out["course_id"], out["course"] = cid, courses[cid][0]
-        out |= semester_mod.diagnose(_ws(name).call("core_course_get_contents", courseid=cid),
+        out |= semester_mod.diagnose(_contents(name, s.username, cid),
                                      courses[cid][1], text_mod.html_to_text)
         return out
     return _run(name, go)
 
 
-@mcp.tool(annotations=READ)
-def tech_card(course_id: int, max_chars: int = 30000, account: str = "") -> dict:
+@tool(annotations=READ)
+def tech_card(course_id: int, max_chars: int = 15000, account: str = "") -> dict:
     """Технологічна карта курсу — путівник по предмету: форма контролю, бали за кожну роботу
     й навчальні тижні, коли що за планом. Сам знаходить файл карти в курсі (xlsx, docx, pdf).
     current_week і weeks (тиждень → дати) — щоб зіставити тижні карти з календарем; терміни в
-    ПНС важливіші за карту (див. how_to_read). На «скільки балів за ЛР», «скільки треба до заліку/допуску» — сюди,
+    ПНС важливіші за карту: карта — для прогнозу. На «скільки балів за ЛР», «скільки треба до заліку/допуску» — сюди,
     а поточні бали студента — з my_semester чи course_grades."""
     name = _single(account)
 
     def go(s: MoodleSession) -> dict:
-        found = semester_mod.find_card(_ws(name).call("core_course_get_contents", courseid=course_id))
+        found = semester_mod.find_card(_contents(name, s.username, course_id))
         if not found:
             return {"found": False, "note": "Файлу тех. карти в курсі немає. Розподіл балів часто є в "
                                             "силабусі чи робочій програмі (розділ «Загальне»), інакше — у викладача."}
@@ -489,13 +554,13 @@ def tech_card(course_id: int, max_chars: int = 30000, account: str = "") -> dict
             week = cabinet_schedule.fetch_schedule(s.userid, s.username, None).get("current_week")
         except Exception:  # noqa: BLE001 — кабінет лежить: тиждень порахуємо від початку семестру
             week = None
-        return {"found": True, "file": found["name"], "how_to_read": semester_mod.GUIDE,
+        return {"found": True, "file": found["name"],
                 **semester_mod.study_weeks(datetime.now(tz=_KYIV), week),
                 "truncated": len(text) > max_chars, "text": text[:max(1000, max_chars)]}
     return _run(name, go)
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def todo(account: str = "") -> dict:
     """«Що мені здати?», «чи є в мене борги?» — головний інструмент для таких питань.
 
@@ -507,18 +572,18 @@ def todo(account: str = "") -> dict:
 
     def go(s: MoodleSession) -> dict:
         now = datetime.now(tz=_KYIV)
-        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in ajax.get_all_courses(s)}
+        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in _courses(s)}
         back = (now - todo_mod.semester_start(now)).days + 1
         events = [{"course": names.get(d.course_id, ""), "name": d.name, "due": d.due, "module": d.modulename,
                    "instance": d.instance, "url": d.url, "actionable": d.actionable, "eventtype": d.eventtype}
-                  for d in ajax.get_deadlines(s, days_ahead=180, days_back=back) if d.modulename != "zoom"]
+                  for d in _deadlines(s, 180, back) if d.modulename != "zoom"]
         try:
             cutoffs = {a["id"]: a.get("cutoffdate") or 0
                        for c in _ws(name).call("mod_assign_get_assignments")["courses"] for a in c["assignments"]}
         except Exception:  # noqa: BLE001 — без cutoff прострочене просто піде в «ще приймають»
             cutoffs = {}
         try:
-            plan = cabinet_plan.fetch_personal_plan(s.userid, s.username)
+            plan = _plan(s)
         except Exception:  # noqa: BLE001 — кабінет лежить: без академборгів, summary про це не бреше
             plan = None
         return _with_update_note(todo_mod.build(events, cutoffs, plan, now))
@@ -527,7 +592,7 @@ def todo(account: str = "") -> dict:
 
 # ── розклад ───────────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def schedule(week: int | None = None, account: str = "") -> Any:
     """Тижневий розклад занять з «Єдиного кабінету» ХНЕУ (cabinet.hneu.edu.ua/schedule/).
     week=None — поточний тиждень; інший тиждень — його номер (поле week/current_week).
@@ -538,25 +603,25 @@ def schedule(week: int | None = None, account: str = "") -> Any:
 
 # ── індивідуальний план (усі семестри) ────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def personal_plan(account: str = "") -> Any:
     """Індивідуальний план з «Єдиного кабінету» ХНЕУ: оцінки з предметів за ВСІ семестри.
     semesters: [{semester, n, courses: [{name, grade, grade_raw, hours, credits, teacher, date,
     kind}]}], новіші семестри першими. kind: exam (екзамен) | zalik (залік) | ""."""
     return _each(account, lambda s: _plain(
-        cabinet_plan.fetch_personal_plan(s.userid, s.username)))
+        _plan(s)))
 
 
 # ── оцінки ────────────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def grades_overview(account: str = "") -> Any:
     """Підсумкові бали по всіх курсах (звіт «Огляд оцінок» ПНС), з ECTS якщо є."""
     return _each(account, lambda s: [
         {**_plain(g), "course_name": sync_mod.course_dir_name(g.course_name)} for g in grades.get_overview(s)])
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def course_grades(course_id: int, account: str = "") -> Any:
     """Детальні оцінки курсу: кожне завдання з балом, діапазоном, відгуком викладача і
     статусом здачі (graded / submitted / not_submitted), плюс підсумок курсу."""
@@ -573,7 +638,7 @@ def course_grades(course_id: int, account: str = "") -> Any:
 
 # ── вміст курсу ───────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def course_contents(course_id: int, account: str = "") -> Any:
     """Структура сторінки курсу: секції (теми) і модулі в них — матеріали, завдання,
     тести, Zoom, журнали відвідуваності; з посиланнями та обмеженнями доступу."""
@@ -592,7 +657,7 @@ def course_contents(course_id: int, account: str = "") -> Any:
     return _each(account, go)
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def assignment(cmid: int, account: str = "") -> Any:
     """Умова завдання (mod/assign) і прикріплені файли. cmid — id модуля з course_contents."""
     def go(s: MoodleSession) -> dict:
@@ -606,7 +671,7 @@ def assignment(cmid: int, account: str = "") -> Any:
     return _each(account, go)
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def search(query: str, category: str = "core-course-content", my_courses_only: bool = False,
            account: str = "") -> Any:
     """Глобальний пошук ПНС (як сторінка «Пошук»). category: core-all (усі),
@@ -617,7 +682,7 @@ def search(query: str, category: str = "core-course-content", my_courses_only: b
     return _each(account, lambda s: _plain(search_mod.search(s.client, query, category, my_courses_only)))
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def read_page(path: str, max_chars: int = 8000, account: str = "") -> Any:
     """Текст будь-якої сторінки ПНС (лише основний блок, без навігації) — коли окремого
     інструмента немає. path — шлях на pns.hneu.edu.ua, напр. "/mod/page/view.php?id=123"."""
@@ -640,7 +705,7 @@ def read_page(path: str, max_chars: int = 8000, account: str = "") -> Any:
 
 # ── відвідуваність ────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def course_attendance(course_id: int, account: str = "") -> Any:
     """Відвідуваність курсу: усі заняття по кожному журналу + офіційна статистика ПНС.
     can_mark=True — заняття зараз відкрите для відмітки; відмічається людина сама в ПНС
@@ -659,26 +724,15 @@ def course_attendance(course_id: int, account: str = "") -> Any:
 
 # ── файли ─────────────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def download_files(targets: list[str], only: list[str] | None = None, subdir: str = "",
                    list_only: bool = False, overwrite: bool = False, account: str = "") -> dict:
-    """Скачати файли з ПНС на комп'ютер користувача (у теку завантажень, PNS_DOWNLOAD_DIR,
-    за замовчуванням ~/Downloads/pns-mcp). Нічого не змінює в самому ПНС.
-
-    targets — що качати, кожен елемент один із:
-      * url модуля з course_contents: resource (файл), folder (уся тека), assign (файли умови
-        завдання від викладача, не здані роботи), url (зовнішнє посилання — не качається,
-        повертається в external);
-      * пряме посилання .../pluginfile.php/... ;
-      * просто cmid модуля ("522617").
-    only — лише файли, в імені яких є хоч один із цих фрагментів (без регістру), напр. ["ЛР-06", ".zip"].
-    subdir — підтека всередині теки завантажень, напр. "АКіКМ/ЛР6" (без «..» та абсолютних шляхів).
-    list_only=True — лише показати, що буде скачано, без запису на диск.
-    overwrite=False — існуючий файл не перезаписується, новий отримує суфікс « (1)».
-    account — рівно один акаунт ("" — за замовчуванням).
-
-    Відповідь: {dir, saved: [{name, path, size, source}], listed, external: [{target, name, link}],
-    errors: [{target, error}]}."""
+    """Скачати файли з ПНС у теку завантажень (PNS_DOWNLOAD_DIR, ~/Downloads/pns-mcp). ПНС не змінює.
+    targets: url модуля з course_contents (resource, folder, assign — файли умови; url — зовнішнє
+    посилання, повернеться в external), пряме посилання pluginfile.php або cmid.
+    only — фрагменти імені файлу без регістру, напр. ["ЛР-06", ".zip"]. subdir — підтека, напр. "АКіКМ/ЛР6".
+    list_only — лише показати. overwrite=False — новий файл отримує « (1)». account — рівно один акаунт.
+    → {dir, saved, listed, external, errors}."""
     name = _single(account)
     if not targets:
         raise ValueError("targets порожній — передай url модуля, pluginfile.php чи cmid")
@@ -718,23 +772,14 @@ def download_files(targets: list[str], only: list[str] | None = None, subdir: st
 
 # ── робоча тека курсу ─────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def sync_course(course_id: int, folder: str = "", max_mb: int = 50, with_submissions: bool = True,
                 dry_run: bool = False, account: str = "") -> dict:
-    """Вивантажити курс у робочу теку, щоб робити лаби на місці. У ПНС нічого не змінює.
-
-    Тека: PNS_COURSES_DIR (за замовчуванням ~/ПНС) / <назва курсу або folder> /
-      README.md         — роботи з термінами, статусом, оцінкою; посилання; тести; нотатки викладача
-      ЛРn/пнс/          — умова (<завдання>.md з текстом і статусом), файли умови, шаблони, софт
-      ЛРn/пнс/здано/    — що студент уже здав; ЛРn/пнс/відгук/ — файли відгуку викладача
-      ЛРn/моє/          — для роботи студента, синк сюди НЕ пише
-      Загальне/пнс/, <розділ>/пнс/ — матеріали без номера роботи
-    Поруч із кожним docx/pptx/pdf кладеться <файл>.md з текстом — читай його замість бінарника.
-
-    Повторний виклик докачує лише нове/змінене. Файли понад max_mb МБ не качаються, а
-    перелічуються (skipped_too_big). dry_run=True — лише показати, що буде скачано.
-    У теці курсу ще й CLAUDE.md і AGENTS.md — правила для агента, що відкрив там сесію.
-    Інший акаунт (не за замовчуванням) — у підтеці з його ім'ям: ~/ПНС/Катя/<курс>/.
+    """Вивантажити курс у робочу теку для лаб: PNS_COURSES_DIR (~/ПНС) / <курс або folder>. ПНС не змінює.
+    README.md — роботи, терміни, статуси, оцінки, посилання; ЛРn/пнс/ — умова (<завдання>.md), файли,
+    софт; ЛРn/пнс/здано/ і відгук/ — здане й відгук; ЛРn/моє/ — для роботи студента (синк не чіпає).
+    Поруч із docx/pptx/pdf — <файл>.md з текстом. Повторний виклик докачує лише нове; файли понад
+    max_mb — у skipped_too_big; dry_run — лише показати. Інший акаунт — у ~/ПНС/<ім'я>/.
     account — рівно один акаунт."""
     name = _single(account)
     max_bytes = max(1, min(_MAX_DOWNLOAD_MB, max_mb)) * 2**20
@@ -749,7 +794,7 @@ def _account_dir(name: str) -> str:
     return files_mod.safe_name((_ALIASES.get(name) or [name])[0]) or name
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def read_course_file(path: str, max_chars: int = 20000) -> dict:
     """Текст файлу з теки, яку вивантажив sync_course (для клієнтів без доступу до диска,
     напр. Claude Desktop). path — повний шлях або відносно PNS_COURSES_DIR. Для docx/pptx/pdf
@@ -773,21 +818,15 @@ def read_course_file(path: str, max_chars: int = 20000) -> dict:
 
 # ── огляд курсу ───────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def course_overview(course_ids: list[int] | None = None, with_files: bool = True, account: str = "") -> Any:
-    """Повний розбір курсу ОДНИМ викликом — замість десятків course_contents / submission_status /
-    download_files. Для кожної роботи (лабораторна, практична, контрольна, інші завдання):
-    завдання на здачу зі статусом, терміном, оцінкою, зданими файлами, файлами умови й правилом
-    імені файлу (rules); тести; матеріали (умова, приклад, софт, відео) з іменами файлів і
-    зовнішніми посиланнями. Окремо — спільні матеріали курсу (софт, шаблони, література) і
-    текстові мітки з датами (notes). Нічого не змінює в ПНС.
-
-    course_ids — список id курсів; None — усі видимі курси (довго: кілька секунд на курс).
-    with_files=False — без імен файлів у теках і ресурсах (швидше).
-    Матеріали прив'язуються до робіт за номером у назві («ЛР № 6», «ЛР8-9»); те, що не
-    прив'язалось, — у course_materials, тож переглядай і його."""
+    """Повний розбір курсу одним викликом замість багатьох course_contents / submission_status.
+    По кожній роботі: завдання зі статусом, терміном, оцінкою, зданими файлами, файлами умови й rules
+    (правило імені файлу), тести, матеріали й посилання. Окремо course_materials (те, що не
+    прив'язалось до роботи, — дивись і його) і notes. ПНС не змінює.
+    course_ids=None — усі видимі курси (кілька секунд на курс). with_files=False — швидше, без імен файлів."""
     def go(s: MoodleSession) -> list[dict]:
-        ids = course_ids or [c.id for c in ajax.get_all_courses(s) if not c.hidden]
+        ids = course_ids or [c.id for c in _courses(s) if not c.hidden]
         out = []
         for cid in ids:
             try:
@@ -800,7 +839,7 @@ def course_overview(course_ids: list[int] | None = None, with_files: bool = True
 
 # ── здача робіт ───────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def submission_status(cmid: int, account: str = "") -> Any:
     """Стан відповіді на завдання (mod/assign): статус роботи й оцінення, кінцевий термін,
     скільки лишилось часу, вже здані файли, оцінка; can_edit — чи можна зараз здавати/міняти;
@@ -808,24 +847,18 @@ def submission_status(cmid: int, account: str = "") -> Any:
     return _each(account, lambda s: sub.status(s.client, cmid))
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
 def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confirm: bool = False,
                       finalize: bool = False, accept_statement: bool = False, account: str = "") -> dict:
-    """Здати роботу в завдання ПНС від імені студента: завантажити локальні файли як відповідь.
+    """Здати роботу в завдання ПНС: завантажити локальні файли як відповідь.
 
     ПОРЯДОК ОБОВ'ЯЗКОВИЙ:
-      1. Виклик з confirm=False (за замовчуванням) — лише ПЕРЕВІРКА, у ПНС нічого не змінюється.
-         Повертає завдання, термін, що вже здано, ліміти, локальні файли та problems.
-      2. Покажи користувачу цей підсумок (яке завдання, які файли, що буде замінено) і отримай
-         від нього явне «так». Без явного підтвердження в чаті confirm=True НЕ викликай.
-      3. Повтори той самий виклик з confirm=True — робота здається.
-
-    cmid — id завдання з course_contents. files — шляхи до файлів на комп'ютері користувача.
-    mode: "replace" — прибрати вже здані файли і покласти нові; "add" — додати до зданих.
-    finalize=True — якщо в завданні є окрема кнопка «Надіслати на оцінювання», натиснути її
-    (після цього змінити роботу зазвичай вже не можна). accept_statement=True — погодитись із
-    заявою про авторство, якщо завдання її вимагає (лише коли користувач погодився).
-    account — рівно один акаунт ("" — за замовчуванням)."""
+      1. confirm=False — лише ПЕРЕВІРКА (завдання, термін, що здано, ліміти, problems); ПНС не змінюється.
+      2. Покажи підсумок (завдання, файли, що буде замінено) і отримай явне «так» користувача.
+      3. Той самий виклик з confirm=True. Без явного «так» у чаті confirm=True НЕ викликай.
+    cmid — з course_contents; files — шляхи на комп'ютері. mode: "replace" — замінити здане, "add" — додати.
+    finalize=True — натиснути «Надіслати на оцінювання» (після цього міняти зазвичай не можна).
+    accept_statement=True — заява про авторство, лише коли користувач погодився. account — рівно один акаунт."""
     if mode not in ("replace", "add"):
         raise ValueError('mode має бути "replace" або "add"')
     if not files:
@@ -861,6 +894,7 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
         if problems:
             raise RuntimeError("Не здаю: " + "; ".join(problems))
         sub.submit(s.client, cmid, form, local, mode, finalize, accept_statement)
+        _forget(s.username)
         after = sub.status(s.client, cmid)
         uploaded = {f["name"] for f in local}
         missing = sorted(uploaded - set(after["submitted_files"]))

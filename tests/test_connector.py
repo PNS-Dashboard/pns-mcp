@@ -113,3 +113,18 @@ def test_http_login_page(conn):
         ok = t.post("/login", data={"req": rid, "username": "111", "password": "pw", "action": "allow"},
                     follow_redirects=False)
         assert ok.status_code == 303 and ok.headers["location"].startswith("https://claude.ai/api/mcp/auth_callback?code=")
+
+
+def test_mcp_accepts_chat_app_origins(conn):
+    """Бекенди ChatGPT/Gemini/Claude можуть слати Origin: /mcp не має відповідати 403."""
+    from starlette.testclient import TestClient
+    tok, _ = _tokens(conn)
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+    head = {"Authorization": f"Bearer {tok.access_token}", "Accept": "application/json, text/event-stream"}
+    with TestClient(c.build_app(conn), base_url="https://pns.test") as t:
+        for origin in ("https://chatgpt.com", "https://gemini.google.com", "https://claude.ai"):
+            assert t.post("/mcp", json=init, headers={**head, "Origin": origin}).status_code == 200, origin
+        assert t.post("/mcp", json=init, headers={**head, "Origin": "https://evil.example"}).status_code == 403
+        tools = t.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=head).text
+        assert "my_semester" in tools and "submit_assignment" not in tools     # лише читання
