@@ -53,6 +53,7 @@ def manifest(version: str, description: str) -> dict:
                     "PNS_USERNAME": "${user_config.pns_username}",
                     "PNS_PASSWORD": "${user_config.pns_password}",
                     "PNS_COURSES_DIR": "${user_config.courses_dir}",
+                    "PNS_ALLOW_SUBMIT": "${user_config.allow_submit}",
                 },
             },
         },
@@ -61,6 +62,10 @@ def manifest(version: str, description: str) -> dict:
                              "description": "Той самий, що на pns.hneu.edu.ua (номер студента чи пошта)."},
             "pns_password": {"type": "string", "title": "Пароль ПНС", "required": True, "sensitive": True,
                              "description": "Пароль від pns.hneu.edu.ua. Зберігається лише на цьому комп'ютері."},
+            "allow_submit": {"type": "boolean", "title": "Дозволити здачу робіт", "required": False,
+                             "default": False,
+                             "description": "Агент зможе здавати роботи в ПНС — кожну лише після твого «так». "
+                                            "Вимкнено: він тільки перевіряє роботу й дає посилання."},
             "courses_dir": {"type": "directory", "title": "Тека для курсів", "required": False,
                             "default": "${HOME}/ПНС",
                             "description": "Куди вивантажувати курси для лаб (sync_course)."},

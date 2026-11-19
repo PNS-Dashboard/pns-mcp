@@ -118,6 +118,16 @@ def step_extra_accounts() -> None:
             f"цього акаунта лягатимуть у ~/ПНС/{(aliases.split(',')[0].strip() or key)}/.")
 
 
+def step_submit() -> None:
+    """Здача робіт — лише якщо людина сама цього хоче (і далі кожна — після її «так»)."""
+    on = read_env().get("PNS_ALLOW_SUBMIT", "").strip().lower() in ("1", "true", "yes", "так")
+    say("\nАгент уміє здавати роботи в ПНС (кожну — лише після твого «так»). За замовчуванням це вимкнено.")
+    want = ask_yes("Залишити здачу ввімкненою?") if on else ask_no("Увімкнути здачу робіт?")
+    set_env({"PNS_ALLOW_SUBMIT": "1" if want else "0"})
+    say("✅ Здачу ввімкнено. Журнал здач — у ~/ПНС/Журнал здач.md." if want
+        else "✅ Здачу вимкнено: агент лише перевірятиме роботу й дасть посилання, а здаєш ти сам.")
+
+
 def ask_no(question: str) -> bool:
     return input(f"{question} [т/Н] ").strip().lower() in ("т", "так", "y", "yes", "д", "да")
 
@@ -265,6 +275,7 @@ def main() -> None:
         if not step_check(user, pwd):
             sys.exit(1)
         step_extra_accounts()
+        step_submit()
         step_connect()
     except (KeyboardInterrupt, EOFError):
         say("\nПерервано. Запусти ще раз, коли будеш готовий.")
