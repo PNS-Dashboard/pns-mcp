@@ -116,7 +116,7 @@ Cursor, VS Code (Copilot), Codex, Gemini CLI, Windsurf. **ChatGPT, Gemini і Cla
 
 ### 🧭 Зміст
 
-- [🖱️ Один файл для Claude Desktop](#️-найпростіше-один-файл-для-claude-desktop) — без терміналу
+- [🖱️ Один файл для Claude Desktop](#-найпростіше-один-файл-для-claude-desktop) — без терміналу
 - [🚀 Встановлення за 3 кроки](#-встановлення-за-3-кроки) — майстер усе налаштує сам
 - [🔧 Підключення вручну](#-підключення-вручну): [Claude Code](#-claude-code) ·
   [Claude Desktop](#-claude-desktop) · [Cursor, VS Code, Codex, Gemini CLI](#-інші-клієнти) ·
