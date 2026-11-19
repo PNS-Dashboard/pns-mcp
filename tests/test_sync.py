@@ -168,3 +168,27 @@ def test_setup_set_env_keeps_other_keys(tmp_path, monkeypatch):
     setup.set_env({"PNS_USERNAME__KATYA": "2", "PNS_PASSWORD__KATYA": "b", "PNS_ALIASES__KATYA": "Катя"})
     assert setup.read_env() == {"PNS_USERNAME": "1", "PNS_PASSWORD": "a", "PNS_USERNAME__KATYA": "2",
                                 "PNS_PASSWORD__KATYA": "b", "PNS_ALIASES__KATYA": "Катя"}
+
+
+def test_desktop_configs_finds_store_version(tmp_path, monkeypatch):
+    from pns_mcp import setup
+    monkeypatch.setattr(setup, "SYSTEM", "Windows")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    store = tmp_path / "Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude"
+    store.mkdir(parents=True)
+    monkeypatch.setitem(setup.JSON_CLIENTS, "desktop", ("Claude Desktop", tmp_path / "Roaming/Claude/c.json", "mcpServers"))
+    assert setup.desktop_configs() == [store / "claude_desktop_config.json"]   # стандартної теки немає
+    (tmp_path / "Roaming/Claude").mkdir(parents=True)
+    assert len(setup.desktop_configs()) == 2                                    # є обидві — пишемо в обидві
+
+
+def test_course_check_diagnose_and_candidates():
+    from pns_mcp.moodle import semester, text
+    secs = [{"modules": [{"uservisible": True}, {"uservisible": False,
+             "availabilityinfo": "Доступно якщо: Ви належите до групи <strong>6.04.122.010.23.2</strong>"}]}]
+    d = semester.diagnose(secs, False, text.html_to_text)
+    assert (d["items_total"], d["items_visible"]) == (2, 1) and "іншої групи" in " ".join(d["verdict"])
+    assert "немає матеріалів" in " ".join(semester.diagnose([{"modules": []}], False, text.html_to_text)["verdict"])
+    assert "прихований" in " ".join(semester.diagnose([], True, text.html_to_text)["verdict"])
+    c = semester.candidates("штучний інтелект", {1: ("Системи штучного інтелекту", False), 2: ("Веб", True)})
+    assert [x["course_id"] for x in c] == [1]
