@@ -20,6 +20,8 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
+import json
 import os
 import re
 import sys
@@ -120,6 +122,25 @@ INSTRUCTIONS = """\
 
 mcp = FastMCP("pns", instructions=INSTRUCTIONS)
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
+
+
+def _compact(obj: Any) -> str:
+    """Відповідь інструмента — JSON без відступів і \\u-екранування: FastMCP за замовчуванням
+    пише indent=2, а це на третину більше токенів на кожну відповідь."""
+    return json.dumps(_plain(obj), ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def tool(**kw: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """@mcp.tool, що віддає компактний JSON. Сама функція лишається як є (для тестів і
+    внутрішніх викликів): у FastMCP реєструється обгортка з тим самим підписом."""
+    def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        def run(*args: Any, **kwargs: Any) -> Any:
+            out = fn(*args, **kwargs)
+            return out if isinstance(out, str) else _compact(out)
+        mcp.tool(structured_output=False, **kw)(run)
+        return fn
+    return deco
 
 
 # ── акаунти ───────────────────────────────────────────────────────────────────
@@ -327,7 +348,7 @@ ACCOUNT_DOC = ('account: "" — акаунт за замовчуванням, "n
 
 # ── акаунти й профіль ─────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def list_accounts() -> list[dict]:
     """Налаштовані акаунти ПНС (імена для параметра account) і чи є вже жива сесія.
     Паролі не повертаються."""
@@ -335,19 +356,19 @@ def list_accounts() -> list[dict]:
     out = []
     for name, (user, _) in _ACCOUNTS.items():
         s = _sessions.get(name)
-        out.append({"account": name, "aliases": _ALIASES[name], "username": user,
+        out.append({"account": name, "aliases": _ALIASES.get(name, []), "username": user,
                     "default": name == default,
                     "logged_in": s is not None, "fullname": s.fullname if s else None})
     return out
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def whoami(account: str = "") -> Any:
     """Під ким залогінений сервер у ПНС: userid і ПІБ."""
     return _each(account, lambda s: {"userid": s.userid, "fullname": s.fullname, "base_url": BASE_URL})
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def list_courses(include_hidden: bool = False, account: str = "") -> Any:
     """Усі курси, на які зарахований студент (id — moodle id для інших інструментів).
     include_hidden=True — разом з архівними/прихованими."""
@@ -355,7 +376,7 @@ def list_courses(include_hidden: bool = False, account: str = "") -> Any:
         [c for c in ajax.get_all_courses(s) if include_hidden or not c.hidden]))
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False, account: str = "") -> Any:
     """Сирі події календаря ПНС (здача робіт, тести) від days_back днів тому до days_ahead уперед.
     На «що здати / які борги» краще todo: там уже розкладено по групах.
@@ -377,7 +398,7 @@ def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False
     return _each(account, go)
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def my_semester(account: str = "") -> dict:
     """«Паспорт студента» на поточний семестр — почни з нього розмову про навчання.
 
@@ -408,7 +429,7 @@ def my_semester(account: str = "") -> dict:
     return _run(name, go)
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def tech_card(course_id: int, max_chars: int = 30000, account: str = "") -> dict:
     """Технологічна карта курсу — путівник по предмету: форма контролю, бали за кожну роботу
     й навчальні тижні, коли що за планом. Сам знаходить файл карти в курсі (xlsx, docx, pdf).
@@ -441,7 +462,7 @@ def tech_card(course_id: int, max_chars: int = 30000, account: str = "") -> dict
     return _run(name, go)
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def todo(account: str = "") -> dict:
     """«Що мені здати?», «чи є в мене борги?» — головний інструмент для таких питань.
 
@@ -473,7 +494,7 @@ def todo(account: str = "") -> dict:
 
 # ── розклад ───────────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def schedule(week: int | None = None, account: str = "") -> Any:
     """Тижневий розклад занять з «Єдиного кабінету» ХНЕУ (cabinet.hneu.edu.ua/schedule/).
     week=None — поточний тиждень; інший тиждень — його номер (поле week/current_week).
@@ -484,7 +505,7 @@ def schedule(week: int | None = None, account: str = "") -> Any:
 
 # ── індивідуальний план (усі семестри) ────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def personal_plan(account: str = "") -> Any:
     """Індивідуальний план з «Єдиного кабінету» ХНЕУ: оцінки з предметів за ВСІ семестри.
     semesters: [{semester, n, courses: [{name, grade, grade_raw, hours, credits, teacher, date,
@@ -495,14 +516,14 @@ def personal_plan(account: str = "") -> Any:
 
 # ── оцінки ────────────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def grades_overview(account: str = "") -> Any:
     """Підсумкові бали по всіх курсах (звіт «Огляд оцінок» ПНС), з ECTS якщо є."""
     return _each(account, lambda s: [
         {**_plain(g), "course_name": sync_mod.course_dir_name(g.course_name)} for g in grades.get_overview(s)])
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def course_grades(course_id: int, account: str = "") -> Any:
     """Детальні оцінки курсу: кожне завдання з балом, діапазоном, відгуком викладача і
     статусом здачі (graded / submitted / not_submitted), плюс підсумок курсу."""
@@ -519,7 +540,7 @@ def course_grades(course_id: int, account: str = "") -> Any:
 
 # ── вміст курсу ───────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def course_contents(course_id: int, account: str = "") -> Any:
     """Структура сторінки курсу: секції (теми) і модулі в них — матеріали, завдання,
     тести, Zoom, журнали відвідуваності; з посиланнями та обмеженнями доступу."""
@@ -538,7 +559,7 @@ def course_contents(course_id: int, account: str = "") -> Any:
     return _each(account, go)
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def assignment(cmid: int, account: str = "") -> Any:
     """Умова завдання (mod/assign) і прикріплені файли. cmid — id модуля з course_contents."""
     def go(s: MoodleSession) -> dict:
@@ -552,7 +573,7 @@ def assignment(cmid: int, account: str = "") -> Any:
     return _each(account, go)
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def search(query: str, category: str = "core-course-content", my_courses_only: bool = False,
            account: str = "") -> Any:
     """Глобальний пошук ПНС (як сторінка «Пошук»). category: core-all (усі),
@@ -563,7 +584,7 @@ def search(query: str, category: str = "core-course-content", my_courses_only: b
     return _each(account, lambda s: _plain(search_mod.search(s.client, query, category, my_courses_only)))
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def read_page(path: str, max_chars: int = 8000, account: str = "") -> Any:
     """Текст будь-якої сторінки ПНС (лише основний блок, без навігації) — коли окремого
     інструмента немає. path — шлях на pns.hneu.edu.ua, напр. "/mod/page/view.php?id=123"."""
@@ -586,7 +607,7 @@ def read_page(path: str, max_chars: int = 8000, account: str = "") -> Any:
 
 # ── відвідуваність ────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def course_attendance(course_id: int, account: str = "") -> Any:
     """Відвідуваність курсу: усі заняття по кожному журналу + офіційна статистика ПНС.
     can_mark=True — заняття зараз відкрите для відмітки; відмічається людина сама в ПНС
@@ -605,7 +626,7 @@ def course_attendance(course_id: int, account: str = "") -> Any:
 
 # ── файли ─────────────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def download_files(targets: list[str], only: list[str] | None = None, subdir: str = "",
                    list_only: bool = False, overwrite: bool = False, account: str = "") -> dict:
     """Скачати файли з ПНС на комп'ютер користувача (у теку завантажень, PNS_DOWNLOAD_DIR,
@@ -664,7 +685,7 @@ def download_files(targets: list[str], only: list[str] | None = None, subdir: st
 
 # ── робоча тека курсу ─────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def sync_course(course_id: int, folder: str = "", max_mb: int = 50, with_submissions: bool = True,
                 dry_run: bool = False, account: str = "") -> dict:
     """Вивантажити курс у робочу теку, щоб робити лаби на місці. У ПНС нічого не змінює.
@@ -695,7 +716,7 @@ def _account_dir(name: str) -> str:
     return files_mod.safe_name((_ALIASES.get(name) or [name])[0]) or name
 
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def read_course_file(path: str, max_chars: int = 20000) -> dict:
     """Текст файлу з теки, яку вивантажив sync_course (для клієнтів без доступу до диска,
     напр. Claude Desktop). path — повний шлях або відносно PNS_COURSES_DIR. Для docx/pptx/pdf
@@ -719,7 +740,7 @@ def read_course_file(path: str, max_chars: int = 20000) -> dict:
 
 # ── огляд курсу ───────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def course_overview(course_ids: list[int] | None = None, with_files: bool = True, account: str = "") -> Any:
     """Повний розбір курсу ОДНИМ викликом — замість десятків course_contents / submission_status /
     download_files. Для кожної роботи (лабораторна, практична, контрольна, інші завдання):
@@ -746,7 +767,7 @@ def course_overview(course_ids: list[int] | None = None, with_files: bool = True
 
 # ── здача робіт ───────────────────────────────────────────────────────────────
 
-@mcp.tool(annotations=READ)
+@tool(annotations=READ)
 def submission_status(cmid: int, account: str = "") -> Any:
     """Стан відповіді на завдання (mod/assign): статус роботи й оцінення, кінцевий термін,
     скільки лишилось часу, вже здані файли, оцінка; can_edit — чи можна зараз здавати/міняти;
@@ -754,7 +775,7 @@ def submission_status(cmid: int, account: str = "") -> Any:
     return _each(account, lambda s: sub.status(s.client, cmid))
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
 def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confirm: bool = False,
                       finalize: bool = False, accept_statement: bool = False, account: str = "") -> dict:
     """Здати роботу в завдання ПНС від імені студента: завантажити локальні файли як відповідь.
