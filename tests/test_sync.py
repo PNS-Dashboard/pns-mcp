@@ -147,3 +147,24 @@ def test_setup_write_creds(tmp_path, monkeypatch):
     setup.write_creds("123", "p@ss")
     assert setup.read_env() == {"PNS_USERNAME": "123", "PNS_PASSWORD": "p@ss"}
     assert "# PNS_MAX_PARALLEL=5" in (tmp_path / ".env").read_text()
+
+
+def test_agent_files_written_and_user_edits_kept(tmp_path):
+    rules = sync.agent_rules("Веб-програмування", 9720)
+    assert "course_id = 9720" in rules and "pns-dashboard.com" in rules and "account=" not in rules
+    assert 'account="katya"' in sync.agent_rules("Веб", 1, "katya")
+    sync._write_agent_files(tmp_path, rules)
+    assert (tmp_path / "CLAUDE.md").read_text().startswith(sync.AGENT_MARK)
+    (tmp_path / "AGENTS.md").write_text("мої правила")
+    sync._write_agent_files(tmp_path, rules + "нове")
+    assert (tmp_path / "AGENTS.md").read_text() == "мої правила"            # переписане людиною — не чіпаємо
+    assert (tmp_path / "CLAUDE.md").read_text().endswith("нове")
+
+
+def test_setup_set_env_keeps_other_keys(tmp_path, monkeypatch):
+    from pns_mcp import setup
+    monkeypatch.setattr(setup, "ENV", tmp_path / ".env")
+    (tmp_path / ".env").write_text("PNS_USERNAME=1\nPNS_PASSWORD=a\n")
+    setup.set_env({"PNS_USERNAME__KATYA": "2", "PNS_PASSWORD__KATYA": "b", "PNS_ALIASES__KATYA": "Катя"})
+    assert setup.read_env() == {"PNS_USERNAME": "1", "PNS_PASSWORD": "a", "PNS_USERNAME__KATYA": "2",
+                                "PNS_PASSWORD__KATYA": "b", "PNS_ALIASES__KATYA": "Катя"}

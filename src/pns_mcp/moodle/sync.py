@@ -317,9 +317,48 @@ def _text_sidecar(dest: Path, only_missing: bool = False) -> None:
         side.write_text(t, encoding="utf-8")
 
 
+AGENT_MARK = "<!-- pns-mcp: файл оновлює sync_course. Свої правила — прибери цей рядок, і синк його не чіпатиме. -->"
+
+
+def agent_rules(course_name: str, course_id: int, account: str = "") -> str:
+    """Правила для агента в теці курсу (CLAUDE.md / AGENTS.md) — і для інструкцій проєкту.
+
+    Головне — звідки брати дані: агент у проєкті охоче бере терміни з пам'яті чи минулих
+    чатів (там бувають давні відповіді, навіть про дашборд), а не з ПНС."""
+    acc = (f" Акаунт ПНС — `{account}`: передавай `account=\"{account}\"` в усі інструменти pns."
+           if account else "")
+    return f"""# {course_name}
+
+Предмет у ПНС ХНЕУ, `course_id = {course_id}`.{acc}
+
+## На початку сесії
+1. `sync_course({course_id})` — докачати нове (секунди), потім прочитай `README.md`: роботи,
+   терміни, статуси, матеріали курсу.
+2. Що горить по предмету — `todo`; бали за роботи й план по тижнях — `tech_card({course_id})`.
+
+## Робота з лабами
+- Умова — `<робота>/пнс/<завдання>.md`, текст docx/pptx/pdf/xlsx — у `<файл>.md` поруч,
+  мої минулі здачі й відгуки — `<робота>/пнс/здано/` і `відгук/`: зразок оформлення.
+- Свої файли клади лише в `<робота>/моє/`: `пнс/` перезаписує кожен синк.
+- Здача — `submit_assignment` спершу без `confirm`, покажи, що піде; здаємо лише після мого «так».
+
+## Звідки дані
+Лише з інструментів pns і цієї теки. Терміни, оцінки й умови не бери з пам'яті чи минулих
+чатів і не відкривай pns-dashboard.com чи браузер: там буває застаріле.
+"""
+
+
+def _write_agent_files(cdir: Path, text: str) -> None:
+    for name in ("CLAUDE.md", "AGENTS.md"):        # Claude Code / Codex, Cursor та інші
+        p = cdir / name
+        if p.exists() and not p.read_text(encoding="utf-8").startswith(AGENT_MARK):
+            continue                                # людина переписала файл під себе
+        p.write_text(f"{AGENT_MARK}\n{text}", encoding="utf-8")
+
+
 def sync(ws: WS, client: httpx.Client, base_url: str, course_id: int, root: Path,
          folder: str = "", max_bytes: int = 50 * 2**20, with_submissions: bool = True,
-         dry_run: bool = False) -> dict:
+         dry_run: bool = False, account: str = "") -> dict:
     course, plan = build_plan(ws, course_id, base_url, with_submissions)
     cdir = files_mod.safe_subdir(root, folder or course_dir_name(course["fullname"]))
     manifest_path = cdir / MANIFEST
@@ -366,6 +405,7 @@ def sync(ws: WS, client: httpx.Client, base_url: str, course_id: int, root: Path
             if re.fullmatch(r"(ЛР|ПР|КР)\d+(\.\d+)?", w):
                 (cdir / w / "моє").mkdir(parents=True, exist_ok=True)
         (cdir / "README.md").write_text(_readme(course, plan, cdir, skipped, no_text), encoding="utf-8")
+        _write_agent_files(cdir, agent_rules(course_dir_name(course["fullname"]), course_id, account))
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
 
     now = int(time.time())

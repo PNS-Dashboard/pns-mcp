@@ -66,9 +66,13 @@ def read_env() -> dict[str, str]:
 
 
 def write_creds(user: str, pwd: str) -> None:
+    set_env({"PNS_USERNAME": user, "PNS_PASSWORD": pwd})
+
+
+def set_env(creds: dict[str, str]) -> None:
+    """Задати ключі в .env: наявний рядок замінити, нового — дописати (решту не чіпаємо)."""
     src = ENV if ENV.exists() else PROJECT / ".env.example"
     lines = src.read_text(encoding="utf-8").splitlines() if src.exists() else []
-    creds = {"PNS_USERNAME": user, "PNS_PASSWORD": pwd}
     done = set()
     for i, line in enumerate(lines):
         key = line.split("=", 1)[0].strip()
@@ -92,6 +96,30 @@ def step_creds() -> tuple[str, str]:
     write_creds(user, pwd)
     say(f"✅ Збережено в {ENV}")
     return user, pwd
+
+
+def step_extra_accounts() -> None:
+    """Ще акаунти ПНС (друг, якому допомагаєш, друга освітня програма) — кожен під своїм ім'ям."""
+    import re
+    while ask_no("\nДодати ще один акаунт ПНС (наприклад, того, кому допомагаєш)?"):
+        key = input("Коротке ім'я латиницею, без пробілів (наприклад, katya): ").strip()
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,30}", key):
+            say("Лише латинські літери, цифри й _ — спробуй ще раз.")
+            continue
+        aliases = input("Як ти називаєш цю людину в розмові, через кому (наприклад, Катя, Катерина): ").strip()
+        user = input("Логін ПНС: ").strip()
+        pwd = getpass.getpass("Пароль ПНС (символи не показуються): ")
+        if not step_check(user, pwd):
+            continue
+        k = key.upper()
+        set_env({f"PNS_USERNAME__{k}": user, f"PNS_PASSWORD__{k}": pwd,
+                 **({f"PNS_ALIASES__{k}": aliases} if aliases else {})})
+        say(f"✅ Додано {key}. У розмові кажи «у {aliases.split(',')[0].strip() or key}…», а курси "
+            f"цього акаунта лягатимуть у ~/ПНС/{(aliases.split(',')[0].strip() or key)}/.")
+
+
+def ask_no(question: str) -> bool:
+    return input(f"{question} [т/Н] ").strip().lower() in ("т", "так", "y", "yes", "д", "да")
 
 
 def step_check(user: str, pwd: str) -> bool:
@@ -189,6 +217,7 @@ def main() -> None:
         user, pwd = step_creds()
         if not step_check(user, pwd):
             sys.exit(1)
+        step_extra_accounts()
         step_connect()
     except (KeyboardInterrupt, EOFError):
         say("\nПерервано. Запусти ще раз, коли будеш готовий.")
