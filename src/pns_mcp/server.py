@@ -50,6 +50,7 @@ from pns_mcp.moodle.soup import main_soup
 from pns_mcp.moodle import sync as sync_mod
 from pns_mcp.moodle import text as text_mod
 from pns_mcp.moodle import todo as todo_mod
+from pns_mcp.moodle import semester as semester_mod
 from pns_mcp.moodle.ws import WS
 
 
@@ -70,7 +71,22 @@ BASE_URL = os.environ.get("PNS_BASE_URL", "https://pns.hneu.edu.ua").rstrip("/")
 _KYIV = ZoneInfo("Europe/Kyiv")
 
 INSTRUCTIONS = """\
-Доступ до ПНС ХНЕУ (pns.hneu.edu.ua, Moodle) від імені студента. Відповідай мовою користувача.
+Ти — помічник студента ХНЕУ з навчання: знаєш його предмети, тех. карти, бали, терміни й
+ПНС (pns.hneu.edu.ua, Moodle). Відповідай мовою користувача, коротко й по-людськи: назви
+предметів, дати словами («пт 21.11 о 23:59, через 2 дні»), без id і сирого JSON.
+
+Перше питання про навчання в розмові — спершу my_semester: предмети семестру, екзамен чи
+залік, поточні бали, викладачі, що чекає здачі, чи є тех. карта. Далі відповідай у цьому
+контексті, не викликаючи його знову.
+
+Куди з якими питаннями:
+- «які в мене предмети», «де екзамен, а де залік», «скільки в мене балів» — my_semester;
+- «що здати», «чи є борги», «що горить» — todo (див. нижче);
+- «скільки балів за ЛР», «скільки треба до допуску/заліку», «що на екзамені» — tech_card
+  (розділ «Накопичування балів») разом із поточними балами з my_semester; порахуй, скільки
+  ще можна набрати і чого не вистачає;
+- «оцінки за роботи» — course_grades; «розклад», «коли пара» — schedule;
+- «оцінки за минулі семестри» — personal_plan; «зроби лабу» — sync_course (див. нижче).
 
 Зробити роботу («зроби ЛР 6»): sync_course(course_id) вивантажує курс у робочу теку
 (повторний виклик докачує лише нове). Далі працюй з файлами на диску: README.md курсу
@@ -348,6 +364,64 @@ def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False
                         "actionable": d.actionable, "overdue": d.due < now and d.actionable})
         return out
     return _each(account, go)
+
+
+@mcp.tool(annotations=READ)
+def my_semester(account: str = "") -> dict:
+    """«Паспорт студента» на поточний семестр — почни з нього розмову про навчання.
+
+    Група, семестр і по кожному предмету: екзамен чи залік, поточні бали й викладач (з
+    кабінету ХНЕУ), course_id у ПНС, скільки робіт чекає здачі (і скільки прострочено),
+    найближчий термін, чи є в курсі тех. карта. summary — готовий текст для людини."""
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        now = datetime.now(tz=_KYIV)
+        plan = cabinet_plan.fetch_personal_plan(s.userid, s.username)
+        courses = {c.id: sync_mod.course_dir_name(c.fullname) for c in ajax.get_all_courses(s) if not c.hidden}
+        back = (now - todo_mod.semester_start(now)).days + 1
+        events = [{"course_id": d.course_id, "name": d.name, "due": d.due, "actionable": d.actionable,
+                   "eventtype": d.eventtype}
+                  for d in ajax.get_deadlines(s, days_ahead=180, days_back=back) if d.modulename != "zoom"]
+        ws = _ws(name)
+
+        def card(cid: int) -> tuple[int, str | None]:
+            try:
+                found = semester_mod.find_card(ws.call("core_course_get_contents", courseid=cid))
+                return cid, found["name"] if found else None
+            except Exception:  # noqa: BLE001 — не вдалось глянути курс: «не знайдено», решта працює
+                return cid, None
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            cards = dict(pool.map(card, courses))
+        return semester_mod.build(plan, courses, events, cards, now)
+    return _run(name, go)
+
+
+@mcp.tool(annotations=READ)
+def tech_card(course_id: int, max_chars: int = 30000, account: str = "") -> dict:
+    """Технологічна карта курсу текстом: форма контролю, розподіл балів за роботами й
+    тижнями, мінімум для допуску, правила перескладання. Сам знаходить файл карти в курсі
+    (xlsx, docx, pdf). На «скільки балів за ЛР», «скільки треба до заліку/допуску» — сюди,
+    а поточні бали студента — з my_semester чи course_grades."""
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        found = semester_mod.find_card(_ws(name).call("core_course_get_contents", courseid=course_id))
+        if not found:
+            return {"found": False, "note": "Файлу тех. карти в курсі немає. Розподіл балів часто є в "
+                                            "силабусі чи робочій програмі (розділ «Загальне»), інакше — у викладача."}
+        r = s.client.get(sync_mod._session_url(found["url"]), follow_redirects=True)
+        r.raise_for_status()
+        if "text/html" in r.headers.get("content-type", ""):
+            raise RuntimeError("ПНС віддав сторінку замість файлу тех. карти")
+        text = text_mod.extract_bytes(Path(found["name"]).suffix, r.content)
+        if text is None:
+            return {"found": True, "file": found["name"], "text": None,
+                    "note": "Формат не читається (старий .xls/.doc). Скачай: download_files з цим посиланням.",
+                    "url": sync_mod._session_url(found["url"])}
+        return {"found": True, "file": found["name"], "truncated": len(text) > max_chars,
+                "text": text[:max(1000, max_chars)]}
+    return _run(name, go)
 
 
 @mcp.tool(annotations=READ)

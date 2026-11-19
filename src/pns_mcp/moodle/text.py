@@ -11,7 +11,7 @@ import zipfile
 from html import unescape
 from pathlib import Path
 
-TEXT_TYPES = (".docx", ".pptx", ".pdf", ".txt", ".md", ".html", ".htm", ".csv")
+TEXT_TYPES = (".docx", ".pptx", ".xlsx", ".pdf", ".txt", ".md", ".html", ".htm", ".csv")
 BINARY_OFFICE = (".doc", ".ppt", ".xls", ".rtf")
 
 _TAG = re.compile(r"<[^>]+>")
@@ -48,6 +48,47 @@ def pptx_text(data: bytes) -> str:
     return "\n\n".join(parts)
 
 
+_CELL = re.compile(r"<c\b([^>]*?)(?:/>|>(.*?)</c>)", re.S)
+
+
+def xlsx_text(data: bytes) -> str:
+    """Аркуші як рядки з клітинками через « | » (тех. карти курсів здебільшого в xlsx)."""
+    z = zipfile.ZipFile(io.BytesIO(data))
+    names = z.namelist()
+    shared = []
+    if "xl/sharedStrings.xml" in names:
+        for si in re.findall(r"<si>(.*?)</si>", z.read("xl/sharedStrings.xml").decode("utf-8", "replace"), re.S):
+            shared.append(unescape("".join(re.findall(r"<t[^>]*>(.*?)</t>", si, re.S))))
+    titles = re.findall(r'<sheet [^>]*name="([^"]*)"', z.read("xl/workbook.xml").decode("utf-8", "replace")) \
+        if "xl/workbook.xml" in names else []
+    sheets = sorted((n for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)),
+                    key=lambda n: int(re.sub(r"\D", "", n)))
+    parts = []
+    for i, n in enumerate(sheets):
+        lines = []
+        for row in re.findall(r"<row\b[^>]*>(.*?)</row>", z.read(n).decode("utf-8", "replace"), re.S):
+            cells = []
+            for attrs, body in _CELL.findall(row):
+                t = re.search(r'\bt="(\w+)"', attrs)
+                kind = t.group(1) if t else ""
+                if kind == "inlineStr":
+                    val = "".join(re.findall(r"<t[^>]*>(.*?)</t>", body or "", re.S))
+                else:
+                    v = re.search(r"<v>(.*?)</v>", body or "", re.S)
+                    val = v.group(1) if v else ""
+                    if kind == "s" and val.isdigit() and int(val) < len(shared):
+                        val = shared[int(val)]
+                val = unescape(val).strip()
+                if val:
+                    cells.append(re.sub(r"\s+", " ", val))
+            if cells:
+                lines.append(" | ".join(cells))
+        if lines:
+            title = titles[i] if i < len(titles) else f"Аркуш {i + 1}"
+            parts.append(f"## {title}\n\n" + "\n".join(lines))
+    return "\n\n".join(parts)
+
+
 def pdf_text(data: bytes) -> str:
     import logging
 
@@ -60,13 +101,21 @@ def pdf_text(data: bytes) -> str:
 
 def extract(path: Path) -> str | None:
     """Текст файлу або None, якщо формат не підтримується чи файл битий."""
-    ext = path.suffix.lower()
     try:
-        data = path.read_bytes()
+        return extract_bytes(path.suffix, path.read_bytes())
+    except OSError:
+        return None
+
+
+def extract_bytes(ext: str, data: bytes) -> str | None:
+    ext = ext.lower()
+    try:
         if ext == ".docx":
             return docx_text(data)
         if ext == ".pptx":
             return pptx_text(data)
+        if ext == ".xlsx":
+            return xlsx_text(data)
         if ext == ".pdf":
             return pdf_text(data)
         if ext in (".html", ".htm"):
