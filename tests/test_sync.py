@@ -1,0 +1,60 @@
+"""Логіка sync_course без мережі: розкладка по теках, імена, текст з docx/pptx.
+
+uv run --with pytest pytest tests
+"""
+import io
+import zipfile
+
+from pns_mcp.moodle import sync, text
+from pns_mcp.moodle.ws import flatten
+
+
+def test_folder_for_works_and_sections():
+    assert sync.folder_for("Лабораторна робота № 6", "Розділ", 2) == ("ЛР6", ["ЛР6"])
+    assert sync.folder_for("Software for ЛР8-9", "Розділ", 2) == ("ЛР8", ["ЛР8", "ЛР9"])
+    assert sync.folder_for("Силабус", "Що завгодно", 0) == ("Загальне", [])
+    assert sync.folder_for("Лекція 3", 'Лекції з дисципліни "РПО"', 1)[0] == "Лекції"
+
+
+def test_dir_names():
+    assert sync.course_dir_name("Захист інформації, спец. 122, проф. Тютюник В.В.") == "Захист інформації"
+    assert sync.section_dir_name(
+        'Лабораторні роботи з навчальної дисципліни "Розподілені та паралельні обчислення"') == "Лабораторні роботи"
+    assert sync.section_dir_name("Презентаційний матеріал з навчальної дисципліни - Модуль 2") == \
+        "Презентаційний матеріал - Модуль 2"
+    assert "/" not in sync.section_dir_name("ЛР 1/2: ../../etc")
+
+
+def test_same_name_from_different_modules_does_not_overwrite():
+    p = sync.Plan()
+    a = p.add_file("ЛР1/пнс/Умова.pdf", "https://x/webservice/pluginfile.php/1/a/Умова.pdf", 1, 1, "a")
+    b = p.add_file("ЛР1/пнс/Умова.pdf", "https://x/webservice/pluginfile.php/2/b/Умова.pdf", 1, 1, "b")
+    again = p.add_file("ЛР1/пнс/Умова.pdf", "https://x/pluginfile.php/1/a/Умова.pdf?forcedownload=1", 1, 1, "a")
+    assert (a, b, again) == ("ЛР1/пнс/Умова.pdf", "ЛР1/пнс/Умова (1).pdf", "ЛР1/пнс/Умова.pdf")
+
+
+def test_session_url_drops_webservice_and_query():
+    assert sync._session_url("https://p/webservice/pluginfile.php/5/x.pdf?token=t") == "https://p/pluginfile.php/5/x.pdf"
+
+
+def _zip(files: dict) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, body in files.items():
+            z.writestr(name, body)
+    return buf.getvalue()
+
+
+def test_docx_and_pptx_text():
+    docx = _zip({"word/document.xml":
+                 "<w:document><w:p><w:r><w:t>Варіант</w:t></w:r><w:r><w:t xml:space='preserve'> 10</w:t></w:r></w:p>"
+                 "<w:p><w:r><w:t>Мета &amp; завдання</w:t></w:r></w:p></w:document>"})
+    assert text.docx_text(docx) == "Варіант 10\nМета & завдання"
+    pptx = _zip({"ppt/slides/slide10.xml": "<p:sld><a:p><a:t>десятий</a:t></a:p></p:sld>",
+                 "ppt/slides/slide2.xml": "<p:sld><a:p><a:t>другий</a:t></a:p></p:sld>"})
+    assert text.pptx_text(pptx).index("другий") < text.pptx_text(pptx).index("десятий")
+
+
+def test_html_to_text_and_flatten():
+    assert text.html_to_text("<p>Рядок&nbsp;1</p><ul><li>a</li><li>b</li></ul>") == "Рядок 1\n• a\n• b"
+    assert flatten({"courseids": [3, 4], "opt": True}) == {"courseids[0]": 3, "courseids[1]": 4, "opt": 1}
