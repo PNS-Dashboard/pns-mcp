@@ -4,6 +4,7 @@
     PNS_USERNAME / PNS_PASSWORD                  акаунт за замовчуванням ("default")
     PNS_USERNAME__<NAME> / PNS_PASSWORD__<NAME>  додаткові акаунти, звертання — account="<name>"
     PNS_MAX_PARALLEL                             скільки акаунтів опитувати одночасно (5)
+    PNS_CACHE_TTL                                секунд кешу курсів, календаря й плану (120; 0 — вимкнено)
     PNS_DOWNLOAD_DIR                             куди download_files зберігає файли (~/Downloads/pns-mcp)
     PNS_MAX_DOWNLOAD_MB                          ліміт розміру одного файлу (500)
     PNS_COURSES_DIR                              куди sync_course вивантажує курси (~/ПНС)

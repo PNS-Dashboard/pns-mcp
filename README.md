@@ -10,6 +10,8 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-2b2b2b?style=flat-square)](LICENSE)
 
 ![Claude](https://img.shields.io/badge/Claude-D97757?style=flat-square&logo=claude&logoColor=white)
+![ChatGPT](https://img.shields.io/badge/ChatGPT-74AA9C?style=flat-square&logo=openai&logoColor=white)
+![Gemini](https://img.shields.io/badge/Gemini-8E75B2?style=flat-square&logo=googlegemini&logoColor=white)
 ![Cursor](https://img.shields.io/badge/Cursor-000000?style=flat-square&logo=cursor&logoColor=white)
 ![VS Code](https://img.shields.io/badge/VS%20Code-007ACC?style=flat-square&logo=githubcopilot&logoColor=white)
 ![Codex](https://img.shields.io/badge/Codex-10A37F?style=flat-square)
@@ -100,7 +102,9 @@ flowchart LR
 твій семестр і далі відповідає в контексті: які предмети, де екзамен, скільки балів, що здати.
 
 **Працює з будь-яким MCP-клієнтом**, що запускає локальні сервери: Claude Code і Desktop,
-Cursor, VS Code (Copilot), Codex, Gemini CLI, Windsurf. Правила роботи (спершу синк, свої
+Cursor, VS Code (Copilot), Codex, Gemini CLI, Windsurf. **ChatGPT, Gemini і Claude в браузері чи
+на телефоні** підключаються посиланням через [конектор](#-конектор-через-посилання-chatgpt-gemini-claude) — нічого
+ставити не треба, але він лише читає. Правила роботи (спершу синк, свої
 файли в `моє/`, здача лише після «так») сервер передає клієнту сам, при підключенні.
 
 > [!NOTE]
@@ -115,6 +119,7 @@ Cursor, VS Code (Copilot), Codex, Gemini CLI, Windsurf. Правила робо�
 - [🚀 Встановлення за 3 кроки](#-встановлення-за-3-кроки) — майстер усе налаштує сам
 - [🔧 Підключення вручну](#-підключення-вручну): [Claude Code](#-claude-code) ·
   [Claude Desktop](#-claude-desktop) · [Cursor, VS Code, Codex, Gemini CLI](#-інші-клієнти) ·
+  [ChatGPT, Gemini, Claude через посилання](#-конектор-через-посилання-chatgpt-gemini-claude) ·
   [скіл і агент для Claude](#-скіл-і-агент-для-claude)
 - Як користуватись: [робоча тека курсу](#-робоча-тека-курсу) ·
   [здача робіт](#-здача-робіт) · [скачування файлів](#-скачування-файлів) ·
@@ -317,15 +322,49 @@ tool_timeout_sec = 600
 </details>
 
 > [!IMPORTANT]
-> **ChatGPT не підтримується.** Він підключає лише сервери в інтернеті, а цей працює на твоєму
-> комп'ютері з твоїм паролем у `.env`. Викладати його в мережу заради ChatGPT не варто.
+> **ChatGPT і застосунок Gemini локальний сервер не бачать**: вони підключають лише сервери в
+> інтернеті. Для них — [конектор](#-конектор-через-посилання-chatgpt-gemini-claude) нижче. Gemini CLI
+> працює і з локальним сервером (таблиця вище).
 
-### 🌐 Конектор: без встановлення (для того, хто розміщує сервер)
+### 🌐 Конектор: через посилання (ChatGPT, Gemini, Claude)
 
-Той самий сервер можна запустити один раз в інтернеті, і тоді людям нічого не треба ставити:
-у Claude чи ChatGPT вони додають посилання `https://<адреса>/mcp`, на сторінці конектора
-входять **тим самим логіном і паролем, що на pns.hneu.edu.ua**, і питають. Конектор лише
-читає: здачі робіт і відмітки в ньому немає.
+Той самий сервер, запущений один раз в інтернеті. Людям нічого не треба ставити: вони додають
+посилання `https://<адреса>/mcp` у свій чат, на сторінці конектора входять **тим самим логіном і
+паролем, що на pns.hneu.edu.ua**, і питають. Конектор лише читає: курси, роботи й терміни,
+оцінки, розклад, тех. карти. Здачі робіт, синку курсу на диск і відмітки в ньому немає — для
+цього локальний pns-mcp.
+
+| Клієнт | Де додати | Що вписати |
+|---|---|---|
+| Claude (сайт, Desktop, телефон) | Settings → Connectors → **Add custom connector** | `https://<адреса>/mcp` |
+| ChatGPT | Settings → Apps (Plugins) → **Add custom MCP server**; у робочих акаунтах це може вмикати адмін | `https://<адреса>/mcp`, автентифікація — OAuth |
+| Gemini (gemini.google.com) | Settings → Connectors → **+ Custom** | `https://<адреса>/mcp` |
+| Gemini CLI | `~/.gemini/settings.json` | `"httpUrl"`, див. нижче |
+| Claude Code | термінал | `claude mcp add --transport http pns -s user https://<адреса>/mcp` |
+
+Скрізь далі однаково: застосунок відкриває сторінку «… хоче доступ до твого ПНС», вводиш логін і
+пароль ПНС → «Увійти й дозволити» → повертаєшся в чат. Спитай: «які в мене предмети?»
+
+<details>
+<summary>Gemini CLI через конектор</summary>
+
+```json
+{
+  "mcpServers": {
+    "pns": { "httpUrl": "https://<адреса>/mcp" }
+  }
+}
+```
+
+Перший виклик відкриє браузер для входу; вручну — `/mcp auth pns` у Gemini CLI.
+</details>
+
+> [!NOTE]
+> Назви пунктів меню в ChatGPT і Gemini змінюються від версії до версії, а кастомні конектори
+> там доступні не на всіх тарифах і не в усіх країнах. Якщо пункту немає — шукай «Connectors»,
+> «Apps» чи «Plugins» у налаштуваннях.
+
+**Запустити конектор** (для того, хто його розміщує; потрібен домен з HTTPS):
 
 ```bash
 cp connector.env.example connector.env      # секрет і адреса
@@ -333,9 +372,10 @@ docker compose up -d --build                 # конектор на 127.0.0.1:8
 docker compose --profile https up -d         # + HTTPS через Caddy, якщо 80/443 вільні
 ```
 
-Паролі ПНС зберігаються в базі конектора зашифрованими (ключ — `CONNECTOR_SECRET`), коди й
-токени — лише відбитками. Відключити доступ людина може в самому застосунку; змінила пароль
-у ПНС — старий перестає діяти. Код — `src/pns_mcp/connector.py`.
+Застосунки реєструються самі (OAuth з динамічною реєстрацією клієнта і PKCE). Паролі ПНС
+зберігаються в базі конектора зашифрованими (ключ — `CONNECTOR_SECRET`), коди й токени — лише
+відбитками. Відключити доступ людина може в самому застосунку; змінила пароль у ПНС — старий
+перестає діяти. Код — `src/pns_mcp/connector.py`.
 
 ### 🎓 Скіл і агент для Claude
 
