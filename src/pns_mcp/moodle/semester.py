@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from pns_mcp.moodle import todo as todo_mod
 
@@ -44,6 +44,32 @@ def find_card(sections: list[dict]) -> dict | None:
                 if is_card(f.get("filename", "")) or (is_card(m.get("name", "")) and len(files) == 1):
                     return {"name": f["filename"], "url": f["fileurl"], "module": m.get("name", "")}
     return None
+
+
+GUIDE = ("Тех. карта — путівник по предмету: які роботи, скільки балів за кожну і в який "
+         "навчальний тиждень. Викладачі нерідко зсувають терміни, тож дата в ПНС (todo, deadlines) "
+         "важливіша за тиждень у карті. Карту використовуй для прогнозу і закономірностей: що "
+         "наступне, скільки ще можна набрати, коли приблизно контрольна. Кажи прямо: «за тех. "
+         "картою — тиждень N (дати), у ПНС термін — …».")
+
+
+def study_weeks(now: datetime, current_week: int | None, count: int = 18) -> dict:
+    """Поточний навчальний тиждень і дати кожного тижня (пн–нд).
+
+    current_week — з розкладу кабінету (найточніше); без нього рахуємо від понеділка
+    тижня, де почався семестр."""
+    today = now.astimezone(todo_mod.KYIV).date()
+    monday = today - timedelta(days=today.weekday())
+    if current_week:
+        week1 = monday - timedelta(weeks=current_week - 1)
+    else:
+        start = todo_mod.semester_start(now).date()
+        week1 = start - timedelta(days=start.weekday())
+        current_week = (monday - week1).days // 7 + 1
+    span = lambda n: (week1 + timedelta(weeks=n - 1), week1 + timedelta(weeks=n - 1, days=6))
+    fmt = lambda d: f"{d:%d.%m}"
+    return {"current_week": current_week,
+            "weeks": {n: f"{fmt(span(n)[0])}–{fmt(span(n)[1])}" for n in range(1, count + 1)}}
 
 
 def build(plan: dict, courses: dict[int, str], events: list[dict], cards: dict[int, str | None],

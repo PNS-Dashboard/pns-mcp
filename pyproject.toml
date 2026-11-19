@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 pns-mcp = "pns_mcp.server:main"
+pns-mcp-setup = "pns_mcp.setup:main"
 
 [build-system]
 requires = ["hatchling"]

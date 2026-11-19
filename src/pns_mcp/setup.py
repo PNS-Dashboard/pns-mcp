@@ -1,0 +1,200 @@
+"""Майстер налаштування: `uv run pns-mcp-setup`.
+
+1. Логін і пароль ПНС → .env (якщо ще немає).
+2. Пробний вхід у ПНС — щоб помилку в паролі побачити зараз, а не в чаті з агентом.
+3. Підключення до вибраних клієнтів з уже підставленими шляхами: сам дописує конфіг
+   (з резервною копією) або друкує, що вставити.
+"""
+from __future__ import annotations
+
+import getpass
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PROJECT = Path(__file__).resolve().parents[2]
+ENV = PROJECT / ".env"
+HOME = Path.home()
+SYSTEM = platform.system()          # Darwin / Windows / Linux
+
+
+def _appdata(*parts: str) -> Path:
+    base = {"Darwin": HOME / "Library/Application Support",
+            "Windows": Path(os.environ.get("APPDATA", HOME / "AppData/Roaming"))}.get(SYSTEM, HOME / ".config")
+    return base.joinpath(*parts)
+
+
+def uv_path() -> str:
+    return os.environ.get("UV") or shutil.which("uv") or "uv"
+
+
+def server_args() -> list[str]:
+    return ["--directory", str(PROJECT), "run", "pns-mcp"]
+
+
+# клієнт → (назва, файл конфігу, ключ серверів) ; Claude Code і Codex — окремо
+JSON_CLIENTS = {
+    "desktop": ("Claude Desktop", _appdata("Claude", "claude_desktop_config.json"), "mcpServers"),
+    "cursor": ("Cursor", HOME / ".cursor/mcp.json", "mcpServers"),
+    "windsurf": ("Windsurf", HOME / ".codeium/windsurf/mcp_config.json", "mcpServers"),
+    "gemini": ("Gemini CLI", HOME / ".gemini/settings.json", "mcpServers"),
+    "vscode": ("VS Code (Copilot)", _appdata("Code", "User", "mcp.json"), "servers"),
+}
+MENU = [("code", "Claude Code"), *((k, v[0]) for k, v in JSON_CLIENTS.items()), ("codex", "Codex")]
+
+
+def say(text: str = "") -> None:
+    print(text, flush=True)
+
+
+def ask_yes(question: str) -> bool:
+    return input(f"{question} [Т/н] ").strip().lower() in ("", "т", "так", "y", "yes", "д", "да")
+
+
+def read_env() -> dict[str, str]:
+    out = {}
+    if ENV.exists():
+        for line in ENV.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, _, v = line.partition("=")
+                out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def write_creds(user: str, pwd: str) -> None:
+    src = ENV if ENV.exists() else PROJECT / ".env.example"
+    lines = src.read_text(encoding="utf-8").splitlines() if src.exists() else []
+    creds = {"PNS_USERNAME": user, "PNS_PASSWORD": pwd}
+    done = set()
+    for i, line in enumerate(lines):
+        key = line.split("=", 1)[0].strip()
+        if key in creds:
+            lines[i] = f"{key}={creds[key]}"
+            done.add(key)
+    lines += [f"{k}={v}" for k, v in creds.items() if k not in done]
+    ENV.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if SYSTEM != "Windows":
+        ENV.chmod(0o600)
+
+
+def step_creds() -> tuple[str, str]:
+    env = read_env()
+    user, pwd = env.get("PNS_USERNAME", ""), env.get("PNS_PASSWORD", "")
+    if user and pwd and ask_yes(f"У .env уже є логін {user}. Залишити його?"):
+        return user, pwd
+    say("Введи логін і пароль від pns.hneu.edu.ua. Вони збережуться лише у файлі .env на цьому комп'ютері.")
+    user = input("Логін: ").strip()
+    pwd = getpass.getpass("Пароль (символи не показуються): ")
+    write_creds(user, pwd)
+    say(f"✅ Збережено в {ENV}")
+    return user, pwd
+
+
+def step_check(user: str, pwd: str) -> bool:
+    from pns_mcp.moodle.auth import BadCredentials, login
+    say("Пробую увійти в ПНС…")
+    try:
+        sess = login(os.environ.get("PNS_BASE_URL", "https://pns.hneu.edu.ua"), user, pwd)
+    except BadCredentials:
+        say("❌ ПНС не прийняв логін чи пароль. Запусти майстер ще раз і введи їх наново.")
+        return False
+    except Exception as e:  # noqa: BLE001 — мережа, ПНС лежить: людині треба причина, не traceback
+        say(f"⚠️ Не вдалося достукатися до ПНС ({type(e).__name__}). Перевір інтернет і спробуй пізніше.")
+        return False
+    say(f"✅ Вхід вдався: {sess.fullname}")
+    sess.client.close()
+    return True
+
+
+def merge_json(path: Path, key: str, entry: dict) -> None:
+    data = {}
+    if path.exists():
+        raw = path.read_text(encoding="utf-8").strip()
+        data = json.loads(raw) if raw else {}
+        shutil.copy2(path, path.with_name(path.name + ".bak"))
+    data.setdefault(key, {})["pns"] = entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def connect_json(client: str) -> None:
+    title, path, key = JSON_CLIENTS[client]
+    entry = {"command": uv_path(), "args": server_args()}
+    if client == "vscode":
+        entry = {"type": "stdio", **entry}
+    if client == "desktop":
+        say("⚠️ Спершу повністю закрий Claude Desktop (на Windows — і в треї), інакше він зітре зміни.")
+    if ask_yes(f"Дописати pns у {path}?"):
+        try:
+            merge_json(path, key, entry)
+            say(f"✅ {title}: готово (стара версія — у {path.name}.bak). Перезапусти {title}.")
+            return
+        except (OSError, ValueError) as e:
+            say(f"⚠️ Не вийшло записати ({e}). Встав вручну:")
+    say(json.dumps({key: {"pns": entry}}, ensure_ascii=False, indent=2))
+
+
+def connect_code() -> None:
+    cmd = ["claude", "mcp", "add", "pns", "-s", "user", "--", uv_path(), *server_args()]
+    if shutil.which("claude") and ask_yes("Підключити до Claude Code зараз?"):
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode == 0:
+            say("✅ Claude Code: готово. Почни нову сесію.")
+            return
+        say(f"⚠️ Claude Code відповів: {(r.stderr or r.stdout).strip()}")
+    say("Виконай у терміналі:\n  " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
+
+
+def connect_codex() -> None:
+    path = HOME / ".codex/config.toml"
+    block = ("\n[mcp_servers.pns]\n"
+             f"command = {json.dumps(uv_path())}\n"
+             f"args = {json.dumps(server_args(), ensure_ascii=False)}\n"
+             "tool_timeout_sec = 600\n")
+    if path.exists() and "[mcp_servers.pns]" in path.read_text(encoding="utf-8"):
+        say(f"✅ Codex: pns уже є в {path}")
+        return
+    if ask_yes(f"Дописати pns у {path}?"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(block)
+        say("✅ Codex: готово. Перезапусти Codex.")
+        return
+    say(block)
+
+
+def step_connect() -> None:
+    say("\nДо яких застосунків підключити? Номери через кому (Enter — Claude Code):")
+    for i, (_, title) in enumerate(MENU, 1):
+        say(f"  {i}. {title}")
+    raw = input("> ").strip() or "1"
+    picked = [MENU[int(x) - 1][0] for x in raw.replace(" ", "").split(",") if x.isdigit() and 0 < int(x) <= len(MENU)]
+    for client in picked:
+        say(f"\n— {dict(MENU)[client]} —")
+        if client == "code":
+            connect_code()
+        elif client == "codex":
+            connect_codex()
+        else:
+            connect_json(client)
+
+
+def main() -> None:
+    say("👋 Налаштування pns-mcp — помічника з навчання для ПНС ХНЕУ\n")
+    try:
+        user, pwd = step_creds()
+        if not step_check(user, pwd):
+            sys.exit(1)
+        step_connect()
+    except (KeyboardInterrupt, EOFError):
+        say("\nПерервано. Запусти ще раз, коли будеш готовий.")
+        sys.exit(1)
+    say("\n🎉 Готово! Відкрий новий чат і спитай: «що мені здати?»")
+
+
+if __name__ == "__main__":
+    main()
