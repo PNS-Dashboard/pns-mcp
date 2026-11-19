@@ -306,6 +306,17 @@ def _readme(course: dict, plan: Plan, root: Path, skipped: list[dict], no_text: 
     return "\n".join(out)
 
 
+def _text_sidecar(dest: Path, only_missing: bool = False) -> None:
+    side = dest.with_name(dest.name + ".md")
+    if dest.suffix.lower() not in text_mod.TEXT_TYPES or dest.suffix.lower() in (".txt", ".md"):
+        return
+    if only_missing and side.exists():
+        return
+    t = text_mod.extract(dest)
+    if t and t.strip():
+        side.write_text(t, encoding="utf-8")
+
+
 def sync(ws: WS, client: httpx.Client, base_url: str, course_id: int, root: Path,
          folder: str = "", max_bytes: int = 50 * 2**20, with_submissions: bool = True,
          dry_run: bool = False) -> dict:
@@ -323,6 +334,8 @@ def sync(ws: WS, client: httpx.Client, base_url: str, course_id: int, root: Path
         prev = manifest.get(rel)
         if prev and dest.exists() and prev.get("time") == f["time"] and prev.get("size") == f["size"]:
             unchanged.append(rel)
+            if not dry_run:
+                _text_sidecar(dest, only_missing=True)   # новий формат (xlsx) — текст і для старих файлів
             continue
         if f["size"] > max_bytes:
             skipped.append({"path": rel, "mb": round(f["size"] / 2**20, 1), "url": _session_url(f["url"])})
@@ -338,10 +351,7 @@ def sync(ws: WS, client: httpx.Client, base_url: str, course_id: int, root: Path
             continue
         (updated if prev else new).append(rel)
         manifest[rel] = {"time": f["time"], "size": f["size"]}
-        if dest.suffix.lower() in text_mod.TEXT_TYPES and dest.suffix.lower() not in (".txt", ".md"):
-            t = text_mod.extract(dest)
-            if t and t.strip():
-                dest.with_name(dest.name + ".md").write_text(t, encoding="utf-8")
+        _text_sidecar(dest)
 
     for rel in plan.files:
         if Path(rel).suffix.lower() in text_mod.BINARY_OFFICE:

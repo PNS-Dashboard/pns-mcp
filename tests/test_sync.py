@@ -91,3 +91,29 @@ def test_todo_groups_and_text():
     assert [d["course"] for d in r["academic_debts"]] == ["Вишмат"]
     assert "сб 21.11 о 12:00, через 2 дні" in r["summary"]
     assert todo.human_due(datetime(2026, 11, 13, 1, 0, tzinfo=todo.KYIV), now).startswith("пт 13.11 о 01:00 (ніч з 12 на 13)")
+
+
+def test_semester_match_card_and_summary():
+    from datetime import datetime, timedelta
+    from pns_mcp.moodle import semester, todo
+    courses = {13288: "Технології розроблення програмного забезпечення", 9720: "Веб-програмування",
+               7979: "Іноземна мова академічної та професійної комунікації"}
+    assert semester.match_course("Технології розроблення програмного забезбечення", courses) == 13288
+    assert semester.match_course("Веб-програмування", courses) == 9720
+    assert semester.match_course("Фізичне виховання", courses) is None
+    assert semester.is_card("Тех_карта_Веб.xlsx") and semester.is_card("тех-карта ТРПЗ.xlsx")
+    assert semester.is_card("Технологічна карта") and not semester.is_card("Робоча програма.pdf")
+    assert semester.find_card([{"modules": [{"name": "Силабус", "contents": [
+        {"type": "file", "filename": "Тех_карта.xlsx", "fileurl": "u"}]}]}])["name"] == "Тех_карта.xlsx"
+    now = datetime(2026, 11, 19, 12, tzinfo=todo.KYIV)
+    plan = {"group": "G", "semesters": [{"semester": "7-й", "courses": [
+        {"name": "Веб-програмування", "grade": 24.0, "date": "Станом на 01.11.2026", "kind": "exam", "teacher": "Б."},
+        {"name": "Фізичне виховання", "grade": None, "kind": "zalik"}]}]}
+    events = [{"course_id": 9720, "name": "ЛР4 завершується", "due": now - timedelta(days=6), "actionable": True},
+              {"course_id": 9720, "name": "ЛР5 завершується", "due": now + timedelta(days=11), "actionable": True}]
+    r = semester.build(plan, courses, events, {9720: "Тех_карта.xlsx"}, now)
+    web = r["subjects"][0]
+    assert (web["control"], web["to_submit"], web["overdue"], web["course_id"]) == ("екзамен", 2, 1, 9720)
+    assert web["next_due"].startswith("ЛР5: пн 30.11")
+    assert "24 бали (на 01.11.2026)" in r["summary"] and "курс у ПНС не знайдено" in r["summary"]
+    assert semester.points(1) == "1 бал" and semester.points(11) == "11 балів" and semester.points(36.5) == "36.5 бала"
