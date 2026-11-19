@@ -117,3 +117,33 @@ def test_semester_match_card_and_summary():
     assert web["next_due"].startswith("ЛР5: пн 30.11")
     assert "24 бали (на 01.11.2026)" in r["summary"] and "курс у ПНС не знайдено" in r["summary"]
     assert semester.points(1) == "1 бал" and semester.points(11) == "11 балів" and semester.points(36.5) == "36.5 бала"
+
+
+def test_study_weeks():
+    from datetime import datetime
+    from pns_mcp.moodle import semester, todo
+    now = datetime(2026, 11, 19, 12, tzinfo=todo.KYIV)        # четвер 12-го тижня
+    w = semester.study_weeks(now, 12)
+    assert w["current_week"] == 12 and w["weeks"][12] == "16.11–22.11" and w["weeks"][1] == "31.08–06.09"
+    assert semester.study_weeks(now, None)["current_week"] == 12   # без кабінету — від 1 вересня
+
+
+def test_setup_merge_json_keeps_other_servers(tmp_path):
+    import json
+    from pns_mcp import setup
+    cfg = tmp_path / "c.json"
+    cfg.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}}, "theme": "dark"}))
+    setup.merge_json(cfg, "mcpServers", {"command": "uv", "args": ["run"]})
+    d = json.loads(cfg.read_text())
+    assert d["theme"] == "dark" and set(d["mcpServers"]) == {"other", "pns"}
+    assert (tmp_path / "c.json.bak").exists()
+
+
+def test_setup_write_creds(tmp_path, monkeypatch):
+    from pns_mcp import setup
+    monkeypatch.setattr(setup, "ENV", tmp_path / ".env")
+    monkeypatch.setattr(setup, "PROJECT", tmp_path)
+    (tmp_path / ".env.example").write_text("# коментар\nPNS_USERNAME=\nPNS_PASSWORD=\n# PNS_MAX_PARALLEL=5\n")
+    setup.write_creds("123", "p@ss")
+    assert setup.read_env() == {"PNS_USERNAME": "123", "PNS_PASSWORD": "p@ss"}
+    assert "# PNS_MAX_PARALLEL=5" in (tmp_path / ".env").read_text()

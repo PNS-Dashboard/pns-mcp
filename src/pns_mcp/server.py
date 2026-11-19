@@ -82,9 +82,10 @@ INSTRUCTIONS = """\
 Куди з якими питаннями:
 - «які в мене предмети», «де екзамен, а де залік», «скільки в мене балів» — my_semester;
 - «що здати», «чи є борги», «що горить» — todo (див. нижче);
-- «скільки балів за ЛР», «скільки треба до допуску/заліку», «що на екзамені» — tech_card
+- «скільки балів за ЛР», «скільки треба до допуску/заліку», «що далі з предмета» — tech_card
   (розділ «Накопичування балів») разом із поточними балами з my_semester; порахуй, скільки
-  ще можна набрати і чого не вистачає;
+  ще можна набрати і чого не вистачає. Тех. карта — путівник і план по тижнях: викладачі
+  часто зсувають терміни, тож дата з ПНС важливіша, а карта — для прогнозу й закономірностей;
 - «оцінки за роботи» — course_grades; «розклад», «коли пара» — schedule;
 - «оцінки за минулі семестри» — personal_plan; «зроби лабу» — sync_course (див. нижче).
 
@@ -399,9 +400,10 @@ def my_semester(account: str = "") -> dict:
 
 @mcp.tool(annotations=READ)
 def tech_card(course_id: int, max_chars: int = 30000, account: str = "") -> dict:
-    """Технологічна карта курсу текстом: форма контролю, розподіл балів за роботами й
-    тижнями, мінімум для допуску, правила перескладання. Сам знаходить файл карти в курсі
-    (xlsx, docx, pdf). На «скільки балів за ЛР», «скільки треба до заліку/допуску» — сюди,
+    """Технологічна карта курсу — путівник по предмету: форма контролю, бали за кожну роботу
+    й навчальні тижні, коли що за планом. Сам знаходить файл карти в курсі (xlsx, docx, pdf).
+    current_week і weeks (тиждень → дати) — щоб зіставити тижні карти з календарем; терміни в
+    ПНС важливіші за карту (див. how_to_read). На «скільки балів за ЛР», «скільки треба до заліку/допуску» — сюди,
     а поточні бали студента — з my_semester чи course_grades."""
     name = _single(account)
 
@@ -419,8 +421,13 @@ def tech_card(course_id: int, max_chars: int = 30000, account: str = "") -> dict
             return {"found": True, "file": found["name"], "text": None,
                     "note": "Формат не читається (старий .xls/.doc). Скачай: download_files з цим посиланням.",
                     "url": sync_mod._session_url(found["url"])}
-        return {"found": True, "file": found["name"], "truncated": len(text) > max_chars,
-                "text": text[:max(1000, max_chars)]}
+        try:
+            week = cabinet_schedule.fetch_schedule(s.userid, s.username, None).get("current_week")
+        except Exception:  # noqa: BLE001 — кабінет лежить: тиждень порахуємо від початку семестру
+            week = None
+        return {"found": True, "file": found["name"], "how_to_read": semester_mod.GUIDE,
+                **semester_mod.study_weeks(datetime.now(tz=_KYIV), week),
+                "truncated": len(text) > max_chars, "text": text[:max(1000, max_chars)]}
     return _run(name, go)
 
 
