@@ -8,6 +8,7 @@
     PNS_DOWNLOAD_DIR                             куди download_files зберігає файли (~/Downloads/pns-mcp)
     PNS_MAX_DOWNLOAD_MB                          ліміт розміру одного файлу (500)
     PNS_COURSES_DIR                              куди sync_course вивантажує курси (~/ПНС)
+    PNS_ALLOW_SUBMIT                             1 — дозволити здачу робіт (за замовчуванням вимкнено)
     PNS_BASE_URL                                 за замовчуванням https://pns.hneu.edu.ua
 
 Кожен інструмент приймає account: "" — акаунт за замовчуванням, "anna" — один акаунт,
@@ -110,7 +111,8 @@ INSTRUCTIONS = """\
 
 Здати роботу: спершу submit_assignment без confirm (перевірка), покажи користувачу завдання,
 термін, що піде і що буде замінено, problems. Здавай (confirm=True) лише після явного «так»
-саме на цю здачу; finalize і accept_statement — окремі питання.
+саме на цю здачу; finalize і accept_statement — окремі питання. Якщо здачу вимкнено
+(submit_enabled: false), не обходь це: скажи людині, як увімкнути, або дай посилання на завдання.
 
 «Що мені здати?», «чи є борги?», «що горить?» — виклич todo. Його summary уже написаний для
 людини: покажи як є (групи, курс жирним, коли здати), потім одним-двома реченнями — з чого
@@ -897,10 +899,41 @@ def submission_status(cmid: int, account: str = "") -> Any:
     return _each(account, lambda s: sub.status(s.client, cmid))
 
 
+
+def submit_allowed() -> bool:
+    """Здача вимкнена, поки людина сама не ввімкне PNS_ALLOW_SUBMIT (у .env, майстрі чи
+    налаштуваннях розширення). Перевірка (confirm=False) працює завжди."""
+    return (os.environ.get("PNS_ALLOW_SUBMIT") or "").strip().lower() in ("1", "true", "yes", "так")
+
+
+SUBMIT_OFF = ("Здачу робіт вимкнено, і так задумано: агент не здає нічого, поки ти сам цього не "
+              "ввімкнеш. Увімкнути: у .env рядок PNS_ALLOW_SUBMIT=1 (або майстер uv run pns-mcp-setup; "
+              "у розширенні Claude Desktop — галочка «Дозволити здачу робіт»), потім перезапусти Claude. "
+              "Або здай сам у ПНС за посиланням на завдання.")
+
+
+def _journal(entry: dict) -> None:
+    """Рядок у «Журнал здач.md» у теці курсів: що, коли, куди, чим скінчилось. Лише локально."""
+    path = COURSES_DIR / "Журнал здач.md"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        new = not path.exists()
+        with path.open("a", encoding="utf-8") as f:
+            if new:
+                f.write("# Журнал здач pns-mcp\n\nКожна здача, яку зробив агент після твого «так».\n\n"
+                        "| Коли | Завдання | Файли | Результат |\n|---|---|---|---|\n")
+            f.write(f"| {datetime.now(tz=_KYIV):%d.%m.%Y %H:%M} | {entry['assignment']} (cmid {entry['cmid']}) | "
+                    f"{', '.join(entry['files'])} | {entry['result']} |\n")
+    except OSError:
+        pass                                  # журнал — зручність, здачу він не зупиняє
+
 @tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
 def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confirm: bool = False,
                       finalize: bool = False, accept_statement: bool = False, account: str = "") -> dict:
     """Здати роботу в завдання ПНС: завантажити локальні файли як відповідь.
+
+    Здача вимкнена за замовчуванням (PNS_ALLOW_SUBMIT): тоді працює лише перевірка, а next
+    пояснює, як увімкнути. Кожна справжня здача пишеться в «Журнал здач.md» у теці курсів.
 
     ПОРЯДОК ОБОВ'ЯЗКОВИЙ:
       1. confirm=False — лише ПЕРЕВІРКА (завдання, термін, що здано, ліміти, problems); ПНС не змінюється.
@@ -937,17 +970,29 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
             "problems": problems,
         }
         if not confirm:
-            plan["next"] = ("Це лише перевірка. Покажи її користувачу і повтори з confirm=True "
+            plan["next"] = (SUBMIT_OFF if not submit_allowed() else
+                            "Це лише перевірка. Покажи її користувачу і повтори з confirm=True "
                             "тільки після його явного підтвердження." if not problems
                             else "Є проблеми — виправ їх, перш ніж здавати.")
-            return {"submitted": False, **plan}
+            return {"submitted": False, "submit_enabled": submit_allowed(), **plan}
+        if not submit_allowed():
+            raise PermissionError(SUBMIT_OFF)
         if problems:
             raise RuntimeError("Не здаю: " + "; ".join(problems))
-        sub.submit(s.client, cmid, form, local, mode, finalize, accept_statement)
+        names = [f["name"] for f in local]
+        try:
+            sub.submit(s.client, cmid, form, local, mode, finalize, accept_statement)
+        except Exception as e:
+            _journal({"assignment": before["name"], "cmid": cmid, "files": names,
+                      "result": f"❌ помилка: {str(e)[:80]}"})
+            raise
         _forget(s.username)
         after = sub.status(s.client, cmid)
         uploaded = {f["name"] for f in local}
         missing = sorted(uploaded - set(after["submitted_files"]))
+        _journal({"assignment": after["name"], "cmid": cmid, "files": names,
+                  "result": "✅ здано" + (" і надіслано на оцінювання" if finalize else "")
+                  if not missing else f"⚠️ не з'явились: {', '.join(missing)}"})
         return {
             "submitted": not missing,
             "assignment": after["name"],

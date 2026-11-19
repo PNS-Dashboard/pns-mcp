@@ -256,3 +256,19 @@ def test_my_day_today_and_after_last_lesson():
     assert "Сьогодні: 1 пара" in morning and "ЛР 4" in morning and "Захист" not in morning
     evening = day.build(sched, tr, datetime(2026, 11, 19, 20, tzinfo=todo.KYIV))["summary"]
     assert "більше немає" in evening and "Завтра" in evening and "ЛР 5" in evening
+
+
+def test_submit_off_by_default_and_journal(tmp_path, monkeypatch):
+    from pns_mcp import server
+    monkeypatch.delenv("PNS_ALLOW_SUBMIT", raising=False)
+    assert not server.submit_allowed()
+    for on in ("1", "true", "True", "так"):
+        monkeypatch.setenv("PNS_ALLOW_SUBMIT", on)
+        assert server.submit_allowed()
+    monkeypatch.setenv("PNS_ALLOW_SUBMIT", "0")
+    assert not server.submit_allowed()
+    monkeypatch.setattr(server, "COURSES_DIR", tmp_path)
+    server._journal({"assignment": "ЛР 5", "cmid": 7, "files": ["Малик_ЛР5.docx"], "result": "✅ здано"})
+    server._journal({"assignment": "ЛР 6", "cmid": 8, "files": ["a.zip"], "result": "❌ помилка"})
+    text = (tmp_path / "Журнал здач.md").read_text(encoding="utf-8")
+    assert text.count("| Коли |") == 1 and "ЛР 5 (cmid 7) | Малик_ЛР5.docx | ✅ здано" in text and "ЛР 6" in text
