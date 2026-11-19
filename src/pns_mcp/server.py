@@ -73,7 +73,8 @@ _KYIV = ZoneInfo("Europe/Kyiv")
 
 INSTRUCTIONS = """\
 Ти — помічник студента ХНЕУ з навчання: знаєш його предмети, тех. карти, бали, терміни й
-ПНС (pns.hneu.edu.ua, Moodle). Відповідай мовою користувача, коротко й по-людськи: назви
+ПНС (pns.hneu.edu.ua, Moodle). Дані про навчання бери лише з цих інструментів: пам'ять і
+минулі чати бувають застарілі, а pns-dashboard.com чи браузер для цього не потрібні. Відповідай мовою користувача, коротко й по-людськи: назви
 предметів, дати словами («пт 21.11 о 23:59, через 2 дні»), без id і сирого JSON.
 
 Перше питання про навчання в розмові — спершу my_semester: предмети семестру, екзамен чи
@@ -678,12 +679,20 @@ def sync_course(course_id: int, folder: str = "", max_mb: int = 50, with_submiss
 
     Повторний виклик докачує лише нове/змінене. Файли понад max_mb МБ не качаються, а
     перелічуються (skipped_too_big). dry_run=True — лише показати, що буде скачано.
-    Робота з Claude Code: відкрий сесію в теці курсу або читай файли за шляхом із dir.
+    У теці курсу ще й CLAUDE.md і AGENTS.md — правила для агента, що відкрив там сесію.
+    Інший акаунт (не за замовчуванням) — у підтеці з його ім'ям: ~/ПНС/Катя/<курс>/.
     account — рівно один акаунт."""
     name = _single(account)
     max_bytes = max(1, min(_MAX_DOWNLOAD_MB, max_mb)) * 2**20
-    return _run(name, lambda s: sync_mod.sync(_ws(name), s.client, BASE_URL, course_id, COURSES_DIR,
-                                              folder, max_bytes, with_submissions, dry_run))
+    # інший акаунт — у свою підтеку (~/ПНС/Катя/…), щоб курси двох людей не змішались
+    root, acc = (COURSES_DIR, "") if name == _default_name() else (COURSES_DIR / _account_dir(name), name)
+    return _run(name, lambda s: sync_mod.sync(_ws(name), s.client, BASE_URL, course_id, root,
+                                              folder, max_bytes, with_submissions, dry_run, acc))
+
+
+def _account_dir(name: str) -> str:
+    """Тека акаунта: перший алиас («Катя»), інакше ім'я з .env."""
+    return files_mod.safe_name((_ALIASES.get(name) or [name])[0]) or name
 
 
 @mcp.tool(annotations=READ)
