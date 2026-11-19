@@ -1,22 +1,19 @@
 """Конектор ПНС для Claude, ChatGPT та інших — окремий сервіс (`pns-mcp-connector`).
 
-Людина в Claude додає посилання https://<сайт>/mcp, входить і тисне «Дозволити». Сам
-конектор не знає ні людей, ні паролів: це робить «паспортний стіл» — дашборд (або будь-що,
-що вміє ті самі три кроки). Спілкуються вони підписаними повідомленнями (HMAC, спільний
-CONNECTOR_SECRET):
+Людина в Claude додає посилання https://<сайт>/mcp. Відкривається НАША сторінка входу:
+той самий логін і пароль, що на pns.hneu.edu.ua. Ми одразу пробуємо ними увійти в ПНС —
+не пустив, то й дозволу немає. Пустив — видаємо застосунку код, і далі він питає від імені
+людини. Ні від дашборда, ні від чого іншого сервіс не залежить.
 
-1. /authorize → запит у нашій БД → людину ведемо на {DASHBOARD_URL}/connect?t=<квиток>
-   (квиток підписуємо ми: який застосунок і куди поверне — дашборд показує це людині).
-2. Дашборд після «Дозволити» веде на /oauth/callback?a=<підтвердження> (підписує він:
-   хто, який акаунт ПНС, покоління пароля). Ми видаємо код і повертаємо в застосунок.
-3. На кожен виклик інструмента питаємо дашборд внутрішньою мережею: дай логін і пароль
-   цього акаунта, якщо дозвіл ще чинний. Пароль живе лише в пам'яті на час виклику, у
-   нашій БД його немає; дашборд відмовив — дозвіл видаляємо.
+Що зберігаємо: пароль ПНС — зашифрованим (Fernet, ключ із CONNECTOR_SECRET), бо без нього
+сесію ПНС не відновити; коди й токени — лише sha256. Змінила людина пароль у ПНС —
+старий більше не пускає, і конектор просить підключитися заново. Відключити доступ —
+у самому застосунку (він кличе /revoke).
 
-У БД лише sha256 кодів і токенів. Інструменти — лише читання (hosted.LOCAL_ONLY).
+Інструменти — лише читання (hosted.LOCAL_ONLY): здачі робіт і відмітки тут немає.
 
-Змінні: CONNECTOR_SECRET (обов'язково), CONNECTOR_PUBLIC_URL (https://pns-dashboard.com),
-DASHBOARD_URL (= public), DASHBOARD_INTERNAL_URL (http://backend:8000), CONNECTOR_DB.
+Змінні: CONNECTOR_SECRET (обов'язково, від 32 символів), CONNECTOR_PUBLIC_URL,
+CONNECTOR_DB (/data/connector.db), PNS_BASE_URL.
 """
 from __future__ import annotations
 
@@ -29,45 +26,46 @@ import secrets
 import sqlite3
 import threading
 import time
+from html import escape
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-import httpx
+import anyio
+from cryptography.fernet import Fernet
 from mcp.server.auth.provider import (AccessToken, AuthorizationCode, AuthorizationParams,
                                       RefreshToken, TokenError, construct_redirect_uri)
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from pns_mcp import hosted
 
 REQUEST_TTL, CODE_TTL, ACCESS_TTL, REFRESH_TTL = 10 * 60, 5 * 60, 60 * 60, 60 * 24 * 3600
-TICKET_TTL = REQUEST_TTL
+MAX_TRIES_PER_REQUEST = 5
+MAX_FAILS_PER_IP, FAIL_WINDOW = 10, 15 * 60
 
-
-# ── підписи ───────────────────────────────────────────────────────────────────
-
-def sign(secret: str, payload: dict) -> str:
-    body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).rstrip(b"=")
-    mac = base64.urlsafe_b64encode(hmac.new(secret.encode(), body, hashlib.sha256).digest()).rstrip(b"=")
-    return f"{body.decode()}.{mac.decode()}"
-
-
-def verify(secret: str, token: str) -> dict | None:
-    """Підпис і термін (`exp`). Підробка чи прострочене → None."""
-    try:
-        body, mac = token.split(".", 1)
-        good = base64.urlsafe_b64encode(hmac.new(secret.encode(), body.encode(), hashlib.sha256).digest()).rstrip(b"=")
-        if not hmac.compare_digest(good.decode(), mac):
-            return None
-        data = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
-    except (ValueError, TypeError):
-        return None
-    return data if isinstance(data, dict) and data.get("exp", 0) >= time.time() else None
+# (логін, пароль) → (moodle userid, ПІБ); кидає BadCredentials. Тести підставляють своє.
+LoginCheck = Callable[[str, str], tuple[int, str]]
 
 
 def _h(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def _fernet(secret: str) -> Fernet:
+    return Fernet(base64.urlsafe_b64encode(hmac.new(secret.encode(), b"pns-connector-creds", hashlib.sha256).digest()))
+
+
+def pns_login_check(base_url: str) -> LoginCheck:
+    from pns_mcp.moodle.auth import login
+
+    def check(username: str, password: str) -> tuple[int, str]:
+        sess = login(base_url, username, password)
+        try:
+            return sess.userid, sess.fullname
+        finally:
+            sess.client.close()
+    return check
 
 
 # ── сховище ───────────────────────────────────────────────────────────────────
@@ -75,15 +73,13 @@ def _h(secret: str) -> str:
 _SCHEMA = """
 create table if not exists clients (client_id text primary key, info text not null);
 create table if not exists requests (id text primary key, client_id text not null, params text not null,
-                                     expires_at integer not null);
-create table if not exists grants (id integer primary key autoincrement, user_id integer not null,
-    account_id integer not null, token_version integer not null, client_id text not null,
-    client_name text not null, account_label text not null default '', created_at integer not null,
-    last_used_at integer);
+                                     expires_at integer not null, tries integer not null default 0);
+create table if not exists grants (id integer primary key autoincrement, pns_username text not null,
+    moodle_userid integer, fullname text not null default '', password_enc text not null,
+    client_id text not null, client_name text not null, created_at integer not null, last_used_at integer);
 create table if not exists secrets (hash text primary key, grant_id integer not null, kind text not null,
                                     expires_at integer not null, extra text not null default '');
 create index if not exists secrets_grant on secrets(grant_id);
-create index if not exists grants_user on grants(user_id);
 """
 
 
@@ -130,13 +126,12 @@ class Access(AccessToken):
 
 
 class Connector:
-    def __init__(self, store: Store, secret: str, public_url: str, dashboard_url: str, dashboard_internal: str,
-                 http: httpx.Client | None = None):
+    def __init__(self, store: Store, secret: str, public_url: str, login_check: LoginCheck):
         if len(secret) < 32:
             raise ValueError("CONNECTOR_SECRET має бути випадковим рядком від 32 символів")
-        self.s, self.secret = store, secret
-        self.public_url, self.dashboard_url = public_url.rstrip("/"), dashboard_url.rstrip("/")
-        self.http = http or httpx.Client(base_url=dashboard_internal.rstrip("/"), timeout=15.0)
+        self.s, self.public_url, self.login_check = store, public_url.rstrip("/"), login_check
+        self.box = _fernet(secret)
+        self._fails: dict[str, list[float]] = {}
 
     # секрети ───────────────────────────────────────────────────────────────
     def _secret(self, value: str, kind: str) -> sqlite3.Row | None:
@@ -172,11 +167,7 @@ class Connector:
         rid = secrets.token_urlsafe(24)
         self.s.insert("insert into requests (id, client_id, params, expires_at) values (?,?,?,?)",
                       rid, client.client_id, params.model_dump_json(), int(time.time()) + REQUEST_TTL)
-        ticket = sign(self.secret, {"req": rid, "client_name": client.client_name or "Застосунок",
-                                    "redirect_host": params.redirect_uri.host or "",
-                                    "callback": f"{self.public_url}/oauth/callback",
-                                    "exp": int(time.time()) + TICKET_TTL})
-        return f"{self.dashboard_url}/connect?t={ticket}"
+        return f"{self.public_url}/login?req={rid}"
 
     async def load_authorization_code(self, client: OAuthClientInformationFull, authorization_code: str) -> Code | None:
         row = self._secret(authorization_code, "code")
@@ -222,63 +213,129 @@ class Connector:
     async def revoke_token(self, token: Access | Refresh) -> None:
         self.s.drop_grant(token.grant_id)
 
-    # місток до дашборда ────────────────────────────────────────────────────
+    # вхід і облікові дані ──────────────────────────────────────────────────
     def credentials(self, token: AccessToken) -> tuple[str, str, str]:
-        """Для hosted: логін і пароль ПНС від дашборда; той сказав «ні» — дозволу більше немає."""
+        """Для hosted: логін і пароль ПНС цього дозволу."""
         g = self._grant(token.grant_id)          # type: ignore[attr-defined]
         if g is None:
             raise PermissionError("Доступ відкликано — підключи конектор ще раз")
-        r = self.http.post("/internal/connector/credentials",
-                           headers={"X-Connector-Secret": self.secret},
-                           json={"user_id": g["user_id"], "account_id": g["account_id"],
-                                 "token_version": g["token_version"]})
-        if r.status_code in (403, 404):
-            self.s.drop_grant(g["id"])
-            raise PermissionError("Доступ більше не чинний (змінено пароль дашборда чи відключено "
-                                  "акаунт ПНС) — підключи конектор ще раз")
-        r.raise_for_status()
-        d = r.json()
-        return f"acc-{g['account_id']}", d["username"], d["password"]
+        return f"u-{g['pns_username']}", g["pns_username"], self.box.decrypt(g["password_enc"].encode()).decode()
 
-    def callback(self, assertion: str) -> str:
-        """Відповідь людини з дашборда → куди повернути її (застосунок з кодом чи з відмовою)."""
-        a = verify(self.secret, assertion)
-        if a is None or a.get("kind") != "consent":
-            raise PermissionError("Підтвердження недійсне або прострочене — почни підключення ще раз")
-        req = self.s.one("select * from requests where id = ?", a["req"])
-        self.s.q("delete from requests where id = ?", a["req"])
+    def request_info(self, rid: str) -> dict | None:
+        req = self.s.one("select * from requests where id = ?", rid)
         if req is None or req["expires_at"] < time.time():
-            raise PermissionError("Запит застарів — почни підключення в застосунку ще раз")
-        params = AuthorizationParams.model_validate_json(req["params"])
-        redirect = str(params.redirect_uri)
-        if not a.get("allow"):
-            return construct_redirect_uri(redirect, error="access_denied", state=params.state)
+            return None
         client = self.s.one("select info from clients where client_id = ?", req["client_id"])
         name = OAuthClientInformationFull.model_validate_json(client["info"]).client_name if client else None
+        params = AuthorizationParams.model_validate_json(req["params"])
+        return {"req": req, "params": params, "client_name": name or "Застосунок",
+                "redirect_host": params.redirect_uri.host or ""}
+
+    def _too_many(self, ip: str) -> bool:
+        now = time.time()
+        recent = [t for t in self._fails.get(ip, []) if now - t < FAIL_WINDOW]
+        self._fails[ip] = recent
+        return len(recent) >= MAX_FAILS_PER_IP
+
+    def deny(self, rid: str) -> str:
+        info = self.request_info(rid)
+        if info is None:
+            raise LookupError("Запит застарів — почни підключення в застосунку ще раз")
+        self.s.q("delete from requests where id = ?", rid)
+        return construct_redirect_uri(str(info["params"].redirect_uri), error="access_denied", state=info["params"].state)
+
+    def sign_in(self, rid: str, username: str, password: str, ip: str = "") -> str:
+        """Перевірити логін у ПНС і видати код. → куди повернути людину. Помилки — ValueError
+        (текст для форми) чи LookupError (запит мертвий)."""
+        from pns_mcp.moodle.auth import BadCredentials
+        info = self.request_info(rid)
+        if info is None:
+            raise LookupError("Запит застарів — почни підключення в застосунку ще раз")
+        if self._too_many(ip):
+            raise ValueError("Забагато невдалих спроб — зачекай 15 хвилин")
+        if info["req"]["tries"] >= MAX_TRIES_PER_REQUEST:
+            self.s.q("delete from requests where id = ?", rid)
+            raise LookupError("Забагато спроб — почни підключення в застосунку ще раз")
+        self.s.q("update requests set tries = tries + 1 where id = ?", rid)
+        username = username.strip()
+        if not username or not password:
+            raise ValueError("Введи логін і пароль від ПНС")
+        try:
+            userid, fullname = self.login_check(username, password)
+        except BadCredentials:
+            self._fails.setdefault(ip, []).append(time.time())
+            raise ValueError("ПНС не прийняв логін чи пароль. Це ті самі, що на pns.hneu.edu.ua")
+        except Exception:  # noqa: BLE001 — мережа чи ПНС лежить: людині — причина, не traceback
+            raise ValueError("ПНС зараз не відповідає — спробуй за хвилину")
+        self.s.q("delete from requests where id = ?", rid)
+        params = info["params"]
+        redirect = str(params.redirect_uri)
         gid = self.s.insert(
-            "insert into grants (user_id, account_id, token_version, client_id, client_name, account_label, created_at)"
-            " values (?,?,?,?,?,?,?)", int(a["user_id"]), int(a["account_id"]), int(a["token_version"]),
-            req["client_id"], name or "Застосунок", str(a.get("account_label", "")), int(time.time()))
+            "insert into grants (pns_username, moodle_userid, fullname, password_enc, client_id, client_name, created_at)"
+            " values (?,?,?,?,?,?,?)", username, userid, fullname, self.box.encrypt(password.encode()).decode(),
+            info["req"]["client_id"], info["client_name"], int(time.time()))
         code = secrets.token_urlsafe(32)
         self.s.insert("insert into secrets (hash, grant_id, kind, expires_at, extra) values (?,?,?,?,?)",
                       _h(code), gid, "code", int(time.time()) + CODE_TTL, json.dumps({
-                          "client_id": req["client_id"], "scopes": params.scopes or [],
+                          "client_id": info["req"]["client_id"], "scopes": params.scopes or [],
                           "code_challenge": params.code_challenge, "redirect_uri": redirect,
                           "redirect_uri_provided_explicitly": params.redirect_uri_provided_explicitly,
                           "resource": params.resource}))
         return construct_redirect_uri(redirect, code=code, state=params.state)
 
-    def grants(self, user_id: int) -> list[dict]:
-        return [dict(r) for r in self.s.q(
-            "select id, client_name, account_id, account_label, created_at, last_used_at from grants"
-            " where user_id = ? order by created_at desc", user_id)]
 
-    def revoke(self, user_id: int, grant_id: int) -> bool:
-        g = self._grant(grant_id)
-        if g is None or g["user_id"] != user_id:
-            return False
-        self.s.drop_grant(grant_id)
-        return True
+# ── сторінка входу ────────────────────────────────────────────────────────────
+
+_PAGE = """<!doctype html><html lang="uk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Вхід у ПНС · pns-mcp</title>
+<style>
+:root{{--bg:#f2f4f8;--card:#fff;--text:#14161c;--muted:#6b7280;--line:#e3e6ee;--accent:#2b3a9b;--err:#b42318}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#111318;--card:#1a1d24;--text:#eef0f4;--muted:#9aa1ad;--line:#2a2e38;--accent:#7d8cff;--err:#ff8a7a}}}}
+*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:var(--bg);color:var(--text);font:15px/1.45 -apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}}
+.card{{width:100%;max-width:400px;background:var(--card);border:1px solid var(--line);border-radius:22px;padding:26px;
+box-shadow:0 10px 30px rgba(0,0,0,.06)}}
+h1{{font-size:21px;line-height:1.25;margin:16px 0 6px}}.muted{{color:var(--muted);font-size:13px}}
+ul{{padding:0;margin:16px 0;list-style:none;font-size:14px}}li{{margin:6px 0}}
+label{{display:block;font-size:13px;color:var(--muted);margin:12px 0 4px}}
+input{{width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:transparent;color:var(--text);font-size:15px}}
+.row{{display:flex;gap:10px;margin-top:20px}}button{{flex:1;padding:12px;border-radius:12px;font-size:15px;font-weight:600;cursor:pointer;
+border:1px solid var(--line);background:transparent;color:var(--text)}}button.go{{background:var(--accent);border-color:var(--accent);color:#fff}}
+.err{{color:var(--err);font-size:14px;margin-top:12px}}.brand{{display:flex;align-items:center;gap:10px}}
+</style></head><body><main class="card">
+<div class="brand"><svg width="34" height="34" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#1c191c"/>
+<rect x="11.5" y="11.5" width="14" height="14" rx="3.6" fill="#8a7245"/><rect x="7" y="7" width="14" height="14" rx="3.6" fill="#c9a86a"/></svg>
+<span class="muted">pns-mcp · помічник з навчання</span></div>
+{body}
+</main></body></html>"""
+
+
+def _form(info: dict, error: str = "", username: str = "") -> str:
+    err = f'<p class="err" role="alert">{escape(error)}</p>' if error else ""
+    return _PAGE.format(body=f"""
+<h1>{escape(info['client_name'])} хоче доступ до твого ПНС</h1>
+<p class="muted">Після входу повернешся на <b>{escape(info['redirect_host'])}</b></p>
+<ul><li>✅ курси, роботи й терміни, оцінки, розклад, тех. карти</li>
+<li>🚫 здавати роботи й відмічатися — ні, це робиш лише ти</li></ul>
+<form method="post" action="/login" autocomplete="on">
+<input type="hidden" name="req" value="{escape(info['req']['id'])}">
+<label for="u">Логін ПНС</label><input id="u" name="username" value="{escape(username)}" autocomplete="username" required autofocus>
+<label for="p">Пароль ПНС</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+<p class="muted">Ті самі, що на pns.hneu.edu.ua. Вхід через Google тут не працює.</p>
+{err}
+<div class="row"><button type="submit" name="action" value="deny" formnovalidate>Скасувати</button>
+<button class="go" type="submit" name="action" value="allow">Увійти й дозволити</button></div>
+</form>""")
+
+
+def _message(title: str, text: str, status: int = 400) -> HTMLResponse:
+    return _html(_PAGE.format(body=f"<h1>{escape(title)}</h1><p class='muted'>{escape(text)}</p>"), status)
+
+
+def _html(body: str, status: int = 200) -> HTMLResponse:
+    return HTMLResponse(body, status_code=status, headers={
+        "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"})
 
 
 # ── HTTP-застосунок ───────────────────────────────────────────────────────────
@@ -288,28 +345,31 @@ def build_app(conn: Connector):
                        credentials=conn.credentials,
                        allowed_hosts=[conn.public_url.split("://", 1)[-1]])
 
-    def internal(request: Request) -> bool:
-        return hmac.compare_digest(request.headers.get("x-connector-secret", ""), conn.secret)
+    @mcp.custom_route("/login", methods=["GET"])
+    async def login_page(request: Request) -> Response:
+        info = conn.request_info(request.query_params.get("req", ""))
+        if info is None:
+            return _message("Посилання застаріло", "Почни підключення в застосунку ще раз.")
+        return _html(_form(info))
 
-    @mcp.custom_route("/oauth/callback", methods=["GET"])
-    async def callback(request: Request) -> Response:
+    @mcp.custom_route("/login", methods=["POST"])
+    async def login_submit(request: Request) -> Response:
+        form = await request.form()
+        rid = str(form.get("req", ""))
         try:
-            return RedirectResponse(conn.callback(request.query_params.get("a", "")), status_code=302)
-        except PermissionError as e:
-            return Response(str(e), status_code=400, media_type="text/plain; charset=utf-8")
-
-    @mcp.custom_route("/internal/grants", methods=["GET"])
-    async def grants(request: Request) -> Response:
-        if not internal(request):
-            return Response(status_code=403)
-        return JSONResponse(conn.grants(int(request.query_params["user_id"])))
-
-    @mcp.custom_route("/internal/grants/revoke", methods=["POST"])
-    async def revoke(request: Request) -> Response:
-        if not internal(request):
-            return Response(status_code=403)
-        body = await request.json()
-        return JSONResponse({"ok": conn.revoke(int(body["user_id"]), int(body["grant_id"]))})
+            if form.get("action") == "deny":
+                return RedirectResponse(conn.deny(rid), status_code=303)
+            ip = request.client.host if request.client else ""
+            url = await anyio.to_thread.run_sync(conn.sign_in, rid, str(form.get("username", "")),
+                                                 str(form.get("password", "")), ip)
+            return RedirectResponse(url, status_code=303)
+        except LookupError as e:
+            return _message("Не вийшло", str(e))
+        except ValueError as e:
+            info = conn.request_info(rid)
+            if info is None:
+                return _message("Не вийшло", str(e))
+            return _html(_form(info, str(e), str(form.get("username", ""))), 400)
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> Response:
@@ -319,10 +379,9 @@ def build_app(conn: Connector):
 
 
 def from_env() -> Connector:
-    public = os.environ.get("CONNECTOR_PUBLIC_URL", "https://pns-dashboard.com")
+    base = os.environ.get("PNS_BASE_URL", "https://pns.hneu.edu.ua").rstrip("/")
     return Connector(Store(os.environ.get("CONNECTOR_DB", "/data/connector.db")), os.environ["CONNECTOR_SECRET"],
-                     public, os.environ.get("DASHBOARD_URL", public),
-                     os.environ.get("DASHBOARD_INTERNAL_URL", "http://backend:8000"))
+                     os.environ.get("CONNECTOR_PUBLIC_URL", "http://localhost:8100"), pns_login_check(base))
 
 
 def main() -> None:

@@ -494,12 +494,14 @@ dependencies = [
 
 [package.optional-dependencies]
 connector = [
+    { name = "cryptography" },
     { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.12" },
+    { name = "cryptography", marker = "extra == 'connector'", specifier = ">=42" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "lxml", specifier = ">=5" },
     { name = "mcp", specifier = ">=1.9,<2" },

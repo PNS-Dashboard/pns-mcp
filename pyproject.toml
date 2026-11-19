@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-connector = ["uvicorn>=0.30"]   # лише для сервісу-конектора (pns-mcp-connector), не для локального запуску
+connector = ["uvicorn>=0.30", "cryptography>=42"]   # лише для сервісу-конектора (pns-mcp-connector), не для локального запуску
 
 [project.scripts]
 pns-mcp = "pns_mcp.server:main"
