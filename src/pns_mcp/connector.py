@@ -1,4 +1,4 @@
-"""Конектор ПНС для Claude, ChatGPT та інших — окремий сервіс (`pns-mcp-connector`).
+"""Конектор ПНС для Claude, ChatGPT, Gemini та інших — окремий сервіс (`pns-mcp-connector`).
 
 Людина в Claude додає посилання https://<сайт>/mcp. Відкривається НАША сторінка входу:
 той самий логін і пароль, що на pns.hneu.edu.ua. Ми одразу пробуємо ними увійти в ПНС —
@@ -13,7 +13,8 @@
 Інструменти — лише читання (hosted.LOCAL_ONLY): здачі робіт і відмітки тут немає.
 
 Змінні: CONNECTOR_SECRET (обов'язково, від 32 символів), CONNECTOR_PUBLIC_URL,
-CONNECTOR_DB (/data/connector.db), PNS_BASE_URL.
+CONNECTOR_DB (/data/connector.db), PNS_BASE_URL, CONNECTOR_ALLOWED_ORIGINS (ще Origin через кому,
+якщо новий клієнт отримує 403 «Invalid Origin header»).
 """
 from __future__ import annotations
 
@@ -343,7 +344,9 @@ def _html(body: str, status: int = 200) -> HTMLResponse:
 def build_app(conn: Connector):
     mcp = hosted.build(provider=conn, issuer_url=conn.public_url, resource_url=f"{conn.public_url}/mcp",
                        credentials=conn.credentials,
-                       allowed_hosts=[conn.public_url.split("://", 1)[-1]])
+                       allowed_hosts=[conn.public_url.split("://", 1)[-1]],
+                       extra_origins=[o.strip() for o in os.environ.get("CONNECTOR_ALLOWED_ORIGINS", "").split(",")
+                                      if o.strip()])
 
     @mcp.custom_route("/login", methods=["GET"])
     async def login_page(request: Request) -> Response:

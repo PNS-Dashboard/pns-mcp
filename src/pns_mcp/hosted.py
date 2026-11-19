@@ -1,6 +1,6 @@
 """Серверний режим: ті самі інструменти, але як віддалений конектор (HTTP + OAuth).
 
-Так pns-mcp підключається в Claude чи ChatGPT посиланням, як Google Drive, без
+Так pns-mcp підключається в Claude, ChatGPT чи Gemini посиланням, як Google Drive, без
 терміналу. Хто саме — вирішує токен підключення: `credentials(token)` повертає логін і
 пароль ПНС саме цієї людини (сховище — у застосунку, що хостить, напр. pns-dashboard),
 і HOSTED_ACCOUNT прив'язує до нього весь виклик. Параметр account інструментів тут
@@ -68,8 +68,14 @@ def _bind(fn: Callable[..., Any], credentials: Credentials) -> Callable[..., Any
     return run
 
 
+# Веб-застосунки, що кличуть /mcp: якщо їхній бекенд шле Origin, без цього списку захист від
+# DNS rebinding віддасть 403. Безпеки це не знімає: /mcp однаково вимагає Bearer-токен.
+CLIENT_ORIGINS = ["https://claude.ai", "https://chatgpt.com", "https://chat.openai.com",
+                  "https://gemini.google.com"]
+
+
 def build(*, provider: Any, issuer_url: str, resource_url: str, credentials: Credentials,
-          allowed_hosts: list[str] | None = None) -> FastMCP:
+          allowed_hosts: list[str] | None = None, extra_origins: list[str] | None = None) -> FastMCP:
     hosts = allowed_hosts or []
     app = FastMCP(
         "pns",
@@ -85,7 +91,7 @@ def build(*, provider: Any, issuer_url: str, resource_url: str, credentials: Cre
         stateless_http=True,
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=bool(hosts), allowed_hosts=hosts,
-            allowed_origins=[f"https://{h}" for h in hosts]),
+            allowed_origins=[f"https://{h}" for h in hosts] + CLIENT_ORIGINS + (extra_origins or [])),
     )
     for name, tool in server.mcp._tool_manager._tools.items():
         if name in LOCAL_ONLY:
