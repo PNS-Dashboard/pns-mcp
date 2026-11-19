@@ -55,6 +55,7 @@ from pns_mcp.moodle.soup import main_soup
 from pns_mcp.moodle import sync as sync_mod
 from pns_mcp.moodle import text as text_mod
 from pns_mcp.moodle import todo as todo_mod
+from pns_mcp.moodle import day as day_mod
 from pns_mcp.moodle import semester as semester_mod
 from pns_mcp.moodle.ws import WS
 from pns_mcp import version as version_mod
@@ -89,6 +90,7 @@ INSTRUCTIONS = """\
 Куди з якими питаннями:
 - «які в мене предмети», «де екзамен, а де залік», «скільки в мене балів» — my_semester;
 - «що здати», «чи є борги», «що горить» — todo (див. нижче);
+- «що в мене сьогодні», «мій день», «що до пари» — my_day;
 - «скільки балів за ЛР», «скільки треба до допуску/заліку», «що далі з предмета» — tech_card
   (розділ «Накопичування балів») разом із поточними балами з my_semester; порахуй, скільки
   ще можна набрати і чого не вистачає. Тех. карта — путівник і план по тижнях: викладачі
@@ -565,29 +567,77 @@ def todo(account: str = "") -> dict:
     """«Що мені здати?», «чи є в мене борги?» — головний інструмент для таких питань.
 
     Один виклик: усе, що чекає здачі в цьому семестрі (з календаря ПНС), прострочене з
-    позначкою «ще приймають» чи «вже ні» і академборги минулих семестрів з кабінету.
+    позначкою «ще приймають» чи «вже ні», незданi роботи, де викладач не вказав термін
+    (no_due_date — орієнтир дай за tech_card), і академборги минулих семестрів з кабінету.
     summary — готовий текст для людини: показуй його як є, своїми словами лише додай,
     з чого почати. Списки поруч — ті самі пункти з посиланнями, для подальших дій."""
     name = _single(account)
+    return _run(name, lambda s: _with_update_note(_todo_result(name, s)))
+
+
+def _todo_result(name: str, s: MoodleSession) -> dict:
+    """Те, що віддає todo: спільне з my_day (кеш робить другий виклик дешевим)."""
+    now = datetime.now(tz=_KYIV)
+    names = {c.id: sync_mod.course_dir_name(c.fullname) for c in _courses(s)}
+    back = (now - todo_mod.semester_start(now)).days + 1
+    events = [{"course": names.get(d.course_id, ""), "name": d.name, "due": d.due, "module": d.modulename,
+               "instance": d.instance, "url": d.url, "actionable": d.actionable, "eventtype": d.eventtype}
+              for d in _deadlines(s, 180, back) if d.modulename != "zoom"]
+    try:
+        assigns = _cached(s.username, ("assigns",), lambda: [
+            {**a, "course": c["id"]} for c in _ws(name).call("mod_assign_get_assignments")["courses"]
+            for a in c["assignments"]])
+    except Exception:  # noqa: BLE001 — без цього прострочене піде в «ще приймають», а без терміну — не видно
+        assigns = []
+    cutoffs = {a["id"]: a.get("cutoffdate") or 0 for a in assigns}
+    try:
+        plan = _plan(s)
+    except Exception:  # noqa: BLE001 — кабінет лежить: без академборгів, summary про це не бреше
+        plan = None
+    no_due = _cached(s.username, ("no_due",), lambda: _no_due(name, s, assigns, plan, names, now))
+    return todo_mod.build(events, cutoffs, plan, now, no_due)
+
+
+@tool(annotations=READ)
+def my_day(account: str = "") -> dict:
+    """«Що в мене сьогодні?», «мій день», «що до пари» — пари на сьогодні (а якщо вже
+    скінчились — найближчий день з парами) і під кожною: що з цього предмета горить,
+    прострочене чи без терміну. summary — готовий текст, покажи як є."""
+    name = _single(account)
 
     def go(s: MoodleSession) -> dict:
-        now = datetime.now(tz=_KYIV)
-        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in _courses(s)}
-        back = (now - todo_mod.semester_start(now)).days + 1
-        events = [{"course": names.get(d.course_id, ""), "name": d.name, "due": d.due, "module": d.modulename,
-                   "instance": d.instance, "url": d.url, "actionable": d.actionable, "eventtype": d.eventtype}
-                  for d in _deadlines(s, 180, back) if d.modulename != "zoom"]
-        try:
-            cutoffs = {a["id"]: a.get("cutoffdate") or 0
-                       for c in _ws(name).call("mod_assign_get_assignments")["courses"] for a in c["assignments"]}
-        except Exception:  # noqa: BLE001 — без cutoff прострочене просто піде в «ще приймають»
-            cutoffs = {}
-        try:
-            plan = _plan(s)
-        except Exception:  # noqa: BLE001 — кабінет лежить: без академборгів, summary про це не бреше
-            plan = None
-        return _with_update_note(todo_mod.build(events, cutoffs, plan, now))
+        sched = _cached(s.username, ("schedule",), lambda: cabinet_schedule.fetch_schedule(s.userid, s.username, None))
+        return _with_update_note(day_mod.build(sched, _todo_result(name, s), datetime.now(tz=_KYIV)))
     return _run(name, go)
+
+
+def _no_due(name: str, s: MoodleSession, assigns: list[dict], plan: dict | None,
+            names: dict[int, str], now: datetime) -> list[dict]:
+    """Незданi завдання без терміну з предметів поточного семестру (за планом кабінету;
+    плану немає — з усіх видимих курсів)."""
+    visible = {c.id: sync_mod.course_dir_name(c.fullname) for c in _courses(s) if not c.hidden}
+    sem = todo_mod.current_semester((plan or {}).get("semesters") or [], now)
+    current = ({cid for c in sem["courses"] if (cid := semester_mod.match_course(c["name"], visible))}
+               if sem else set(visible))
+    cands = todo_mod.no_due_candidates(assigns, current, now)[:30]
+    ws = _ws(name)
+
+    def pending(a: dict) -> dict | None:
+        try:
+            st = ws.call("mod_assign_get_submission_status", assignid=a["id"])
+        except Exception:  # noqa: BLE001 — не знаємо статусу: краще не лякати зайвим
+            return None
+        sub = ((st.get("lastattempt") or {}).get("submission") or {}).get("status", "new")
+        graded = (st.get("lastattempt") or {}).get("gradingstatus") == "graded"
+        if sub == "submitted" or graded:
+            return None
+        return {"course": names.get(a["course"], ""), "course_id": a["course"], "work": a["name"].strip(),
+                "url": f"{BASE_URL}/mod/assign/view.php?id={a['cmid']}"}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        rows = [r for r in pool.map(pending, cands) if r]
+    # «ЛР 6» перед «ЛР 7», а не за рядком: номери порівнюємо як числа
+    nat = lambda t: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", t)]
+    return sorted(rows, key=lambda r: (r["course"], nat(r["work"])))
 
 
 # ── розклад ───────────────────────────────────────────────────────────────────
@@ -924,6 +974,12 @@ def p_todo() -> str:
     """Усе, що чекає здачі, борги й академборги одним списком."""
     return ("Виклич todo і покажи summary як є. Потім одним-двома реченнями: з чого почати "
             "(спершу борги, які ще приймають, потім найближчий термін) і чим ти можеш допомогти.")
+
+
+@mcp.prompt(name="my_day", title="📅 Мій день")
+def p_day() -> str:
+    """Сьогоднішні пари і що до кожної з них горить."""
+    return ("Виклич my_day і покажи summary як є. Потім одним реченням: що зробити першим сьогодні.")
 
 
 @mcp.prompt(name="my_semester", title="📚 Мій семестр")

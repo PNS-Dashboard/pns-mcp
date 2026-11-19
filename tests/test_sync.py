@@ -224,3 +224,35 @@ def test_doctor_masks_logins():
     from pns_mcp import doctor
     assert doctor.mask("407737") == "40•••7" and "407737" not in doctor.mask("407737")
     assert doctor.mask("ab") == "•••"
+
+
+def test_no_due_candidates_skip_old_cohorts_and_other_courses():
+    from datetime import datetime
+    from pns_mcp.moodle import todo
+    now = datetime(2026, 11, 19, 12, tzinfo=todo.KYIV)
+    ts = lambda y, m, d: int(datetime(y, m, d, tzinfo=todo.KYIV).timestamp())
+    a = [{"id": 1, "course": 10, "duedate": 0, "timemodified": ts(2026, 10, 7)},              # свіже — так
+         {"id": 2, "course": 10, "duedate": 0, "timemodified": ts(2021, 8, 18)},              # 2021 — ні
+         {"id": 3, "course": 10, "duedate": 0, "timemodified": ts(2021, 8, 18),
+          "allowsubmissionsfromdate": ts(2026, 10, 1)},                                      # відкрили зараз — так
+         {"id": 4, "course": 10, "duedate": ts(2026, 12, 1), "timemodified": ts(2026, 10, 1)},  # з терміном — ні
+         {"id": 5, "course": 99, "duedate": 0, "timemodified": ts(2026, 10, 1)},              # не поточний курс
+         {"id": 6, "course": 10, "duedate": 0, "timemodified": ts(2026, 10, 1), "nosubmissions": 1}]
+    assert [x["id"] for x in todo.no_due_candidates(a, {10}, now)] == [1, 3]
+    r = todo.build([], {}, None, now, [{"course": "ЗІ", "work": "ЛР 5", "url": "u"}])
+    assert "викладач не вказав" in r["summary"] and "нічого здавати не треба" not in r["summary"]
+
+
+def test_my_day_today_and_after_last_lesson():
+    from datetime import datetime
+    from pns_mcp.moodle import day, todo
+    sched = {"days": [
+        {"date": "2026-11-19", "lessons": [{"pair": 4, "time": "13:55–15:30", "subject": "Веб-програмування",
+                                            "type": "лаб.зан.", "teacher": "Б."}]},
+        {"date": "2026-11-20", "lessons": [{"pair": 1, "time": "08:30–10:05", "subject": "Захист інформації"}]}]}
+    tr = {"late_accepting": [{"course": "Веб-програмування", "work": "ЛР 4", "due": "2026-11-13T01:00+02:00"}],
+          "urgent": [], "no_due_date": [{"course": "Захист інформації", "work": "ЛР 5"}]}
+    morning = day.build(sched, tr, datetime(2026, 11, 19, 9, tzinfo=todo.KYIV))["summary"]
+    assert "Сьогодні: 1 пара" in morning and "ЛР 4" in morning and "Захист" not in morning
+    evening = day.build(sched, tr, datetime(2026, 11, 19, 20, tzinfo=todo.KYIV))["summary"]
+    assert "більше немає" in evening and "Завтра" in evening and "ЛР 5" in evening
