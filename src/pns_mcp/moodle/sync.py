@@ -38,6 +38,23 @@ _KIND_ORDER = {"ЛР": 0, "ПР": 1, "КР": 2}
 _SUB_STATUS = {"new": "не здано", "draft": "чернетка", "submitted": "здано", "reopened": "повернуто на доопрацювання"}
 
 
+_OLD = 183 * 86400   # курс живе семестр; старше пів року — це робота минулого потоку
+
+
+def due_state(a: dict, course_start: int, now: int) -> str:
+    """"" — не прострочено/здано; old — минулий потік (курси переюзаються); late — минув,
+    але ПНС ще приймає (немає жорсткого терміну); closed — після cutoff уже не приймуть."""
+    if not a["due"] or a["due"] >= now or a["status"].startswith("здано"):
+        return ""
+    if a["due"] < course_start or now - a["due"] > _OLD:
+        return "old"
+    return "closed" if a["cutoff"] and a["cutoff"] < now else "late"
+
+
+_DUE_MARK = {"": "", "old": " (робота минулих потоків)", "late": " ⚠ минув, ще приймають",
+             "closed": " ⚠ минув, уже не приймуть"}
+
+
 def when(ts: int | None) -> str:
     return datetime.fromtimestamp(ts, KYIV).strftime("%d.%m.%Y %H:%M") if ts else ""
 
@@ -173,6 +190,8 @@ def _plan_assign(ws: WS, plan: Plan, folder: str, m: dict, a: dict, base_url: st
              f"- Термін: {when(a.get('duedate')) or 'не вказано'}"]
     if a.get("cutoffdate"):
         lines.append(f"- Після {when(a['cutoffdate'])} роботу вже не приймуть")
+    elif a.get("duedate"):
+        lines.append("- Жорсткого терміну немає: після терміну ще можна здати, із запізненням")
     lines.append(f"- У ПНС: {row['url']}")
 
     attach = []
@@ -248,9 +267,7 @@ def _readme(course: dict, plan: Plan, root: Path, skipped: list[dict], no_text: 
         for w in works:
             d = plan.works[w]
             for a in d["assigns"]:
-                due = when(a["due"]) or "—"
-                if a["due"] and a["due"] < now and not a["status"].startswith("здано"):
-                    due += " ⚠ минув"
+                due = (when(a["due"]) or "—") + _DUE_MARK[due_state(a, course.get("startdate") or 0, now)]
                 out.append(f"| {w} | {a['name']} | {due} | {a['status'] or '—'} | {a['grade'] or '—'} |")
             for q in d["quizzes"]:
                 st = "⚠ незавершена спроба" if q.get("unfinished") else f"спроб {q.get('attempts_used', '?')}/{q['attempts_allowed']}"
@@ -347,7 +364,7 @@ def sync(ws: WS, client: httpx.Client, base_url: str, course_id: int, root: Path
         for a in plan.works[w]["assigns"]:
             works.append({"folder": w, "name": a["name"], "due": when(a["due"]), "status": a["status"],
                           "grade": a["grade"],
-                          "overdue": bool(a["due"] and a["due"] < now and not a["status"].startswith("здано"))})
+                          "overdue": due_state(a, course.get("startdate") or 0, now) or None})
         for q in plan.works[w]["quizzes"]:
             works.append({"folder": w, "quiz": q["name"], "close": q["close"],
                           "unfinished_attempt": q.get("unfinished", False), "best_grade": q.get("best_grade")})

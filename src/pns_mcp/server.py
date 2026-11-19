@@ -299,20 +299,22 @@ def list_courses(include_hidden: bool = False, account: str = "") -> Any:
 
 
 @mcp.tool(annotations=READ)
-def deadlines(days_ahead: int = 60, days_back: int = 14, account: str = "") -> Any:
+def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False, account: str = "") -> Any:
     """Події календаря ПНС (здача робіт, тести) від days_back днів тому до days_ahead уперед.
     overdue=True — термін минув, а робота досі чекає дії (не здана).
-    actionable=False — дію вже виконано (робота здана)."""
+    actionable=False — дію вже виконано (робота здана).
+    Zoom-пари за замовчуванням прибрано (їх десятки, розклад — у schedule); with_zoom=True — повернути."""
     def go(s: MoodleSession) -> list[dict]:
-        names = {c.id: c.fullname for c in ajax.get_all_courses(s)}
+        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in ajax.get_all_courses(s)}
         now = datetime.now(tz=_KYIV)
         out = []
         for d in ajax.get_deadlines(s, days_ahead=max(1, min(180, days_ahead)),
                                     days_back=max(0, min(90, days_back))):
-            row = _plain(d)
-            row["course"] = names.get(d.course_id, "")
-            row["overdue"] = d.due < now and d.actionable
-            out.append(row)
+            if d.modulename == "zoom" and not with_zoom:
+                continue
+            out.append({"course": names.get(d.course_id, ""), "course_id": d.course_id, "name": d.name,
+                        "due": _plain(d.due), "module": d.modulename, "url": d.url,
+                        "actionable": d.actionable, "overdue": d.due < now and d.actionable})
         return out
     return _each(account, go)
 
@@ -344,7 +346,8 @@ def personal_plan(account: str = "") -> Any:
 @mcp.tool(annotations=READ)
 def grades_overview(account: str = "") -> Any:
     """Підсумкові бали по всіх курсах (звіт «Огляд оцінок» ПНС), з ECTS якщо є."""
-    return _each(account, lambda s: _plain(grades.get_overview(s)))
+    return _each(account, lambda s: [
+        {**_plain(g), "course_name": sync_mod.course_dir_name(g.course_name)} for g in grades.get_overview(s)])
 
 
 @mcp.tool(annotations=READ)
@@ -706,7 +709,8 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
 
 
 # Опис параметра account — у кінець опису кожного читаючого інструмента, що його приймає
-for _tool in mcp._tool_manager.list_tools():
+# (лише коли акаунтів кілька: з одним це ~4,5 тис. символів шуму в кожному запиті)
+for _tool in mcp._tool_manager.list_tools() if len(_ACCOUNTS) > 1 else []:
     if "account" in _tool.parameters.get("properties", {}) and "рівно один акаунт" not in _tool.description:
         _tool.description = _tool.description.rstrip() + "\n" + ACCOUNT_DOC
 

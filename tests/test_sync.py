@@ -58,3 +58,14 @@ def test_docx_and_pptx_text():
 def test_html_to_text_and_flatten():
     assert text.html_to_text("<p>Рядок&nbsp;1</p><ul><li>a</li><li>b</li></ul>") == "Рядок 1\n• a\n• b"
     assert flatten({"courseids": [3, 4], "opt": True}) == {"courseids[0]": 3, "courseids[1]": 4, "opt": 1}
+
+
+def test_due_state():
+    now, day = 1_800_000_000, 86400
+    a = {"due": now - day, "cutoff": 0, "status": "не здано"}
+    assert sync.due_state(a, now - 60 * day, now) == "late"
+    assert sync.due_state({**a, "cutoff": now - 1}, now - 60 * day, now) == "closed"
+    assert sync.due_state({**a, "status": "здано"}, now - 60 * day, now) == ""
+    assert sync.due_state(a, now, now) == "old"                                   # до старту курсу
+    assert sync.due_state({**a, "due": now - 400 * day}, 0, now) == "old"         # 2022 у курсі 2026
+    assert sync.due_state({**a, "due": now + day}, 0, now) == ""
