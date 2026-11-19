@@ -1,4 +1,4 @@
-"""MCP-сервер ПНС ХНЕУ (pns.hneu.edu.ua): Claude ходить у Moodle напряму від імені студента.
+"""MCP-сервер ПНС ХНЕУ (pns.hneu.edu.ua): ШІ-агент ходить у Moodle напряму від імені студента.
 
 Налаштування — змінні оточення (або файл .env у корені проєкту):
     PNS_USERNAME / PNS_PASSWORD                  акаунт за замовчуванням ("default")
@@ -68,9 +68,36 @@ _load_env_file()
 BASE_URL = os.environ.get("PNS_BASE_URL", "https://pns.hneu.edu.ua").rstrip("/")
 _KYIV = ZoneInfo("Europe/Kyiv")
 
-mcp = FastMCP("pns")
+INSTRUCTIONS = """\
+Доступ до ПНС ХНЕУ (pns.hneu.edu.ua, Moodle) від імені студента. Відповідай мовою користувача.
+
+Зробити роботу («зроби ЛР 6»): sync_course(course_id) вивантажує курс у робочу теку
+(повторний виклик докачує лише нове). Далі працюй з файлами на диску: README.md курсу
+(роботи, терміни, статуси, «Матеріали курсу»), <робота>/пнс/<завдання>.md (умова, термін,
+статус, відгук), текст docx/pptx/pdf у <файл>.md поруч, минулі здачі в <робота>/пнс/здано/ —
+зразок оформлення. Свої файли клади ЛИШЕ в <робота>/моє/: пнс/ перезаписує кожен синк.
+Якщо клієнт не бачить диск — read_course_file. Прізвище для імені файлу бери з whoami.
+
+Здати роботу: спершу submit_assignment без confirm (перевірка), покажи користувачу завдання,
+термін, що піде і що буде замінено, problems. Здавай (confirm=True) лише після явного «так»
+саме на цю здачу; finalize і accept_statement — окремі питання.
+
+Що горить: deadlines (події календаря) + course_overview() по всіх курсах, бо не кожна робота
+має подію. Роботу без терміну давай окремим списком.
+
+Особливості ПНС:
+- час київський; «18.11, 05:00» — це ніч з 17-го на 18-те;
+- курси переюзаються між потоками: роботи з давніми термінами (минулі роки) — не борг;
+- «минув, ще приймають» — здати із запізненням можна; шукай і окреме завдання для
+  прострочених («NON-Deadline»);
+- софт із курсів переважно під Windows;
+- відмітки відвідуваності тут немає навмисно: відмічається людина сама в ПНС.
+  course_attendance лише показує журнал; сторінку attendance.php не відкривай.
+"""
+
+
+mcp = FastMCP("pns", instructions=INSTRUCTIONS)
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
-WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
 
 
 # ── акаунти ───────────────────────────────────────────────────────────────────
@@ -418,10 +445,10 @@ def read_page(path: str, max_chars: int = 8000, account: str = "") -> Any:
     if not path.startswith("/") or path.startswith("//"):
         raise ValueError("path має бути шляхом на ПНС, що починається з /")
     # Сторінка відмітки сама записує присутність уже на GET (автостатус без пароля),
-    # тож «прочитати» її — це вже дія. Відмічатись лише через attendance_options/attendance_mark.
+    # тож «прочитати» її — це вже дія. Відмічається людина сама в ПНС.
     if "/mod/attendance/attendance.php" in path.split("?")[0].lower():
         raise ValueError("Сторінку відмітки не читаю: саме відкриття може відмітити. "
-                         "Відвідуваність — course_attendance, відмітка — attendance_options")
+                         "Відвідуваність — course_attendance; відмічайся сам у ПНС")
 
     def go(s: MoodleSession) -> dict:
         r = s.client.get(path)
@@ -437,7 +464,8 @@ def read_page(path: str, max_chars: int = 8000, account: str = "") -> Any:
 @mcp.tool(annotations=READ)
 def course_attendance(course_id: int, account: str = "") -> Any:
     """Відвідуваність курсу: усі заняття по кожному журналу + офіційна статистика ПНС.
-    can_mark=True і sessid — заняття відкрите для самовідмітки зараз."""
+    can_mark=True — заняття зараз відкрите для відмітки; відмічається людина сама в ПНС
+    (сервер цього не робить і attendance.php не відкриває)."""
     def go(s: MoodleSession) -> dict:
         modules = att.get_course_modules(s, course_id)
         sessions = [x for _, ss, _ in modules for x in ss]
@@ -448,52 +476,6 @@ def course_attendance(course_id: int, account: str = "") -> Any:
             rows.append(row)
         return {"stats": att.course_stats(modules), "sessions": rows}
     return _each(account, go)
-
-
-@mcp.tool(annotations=READ)
-def open_attendance(account: str = "") -> Any:
-    """Заняття, де ЗАРАЗ можна відмітитись, по всіх видимих курсах.
-    Обходить кожен курс, тож працює кілька секунд."""
-    def go(s: MoodleSession) -> list[dict]:
-        out = []
-        for c in ajax.get_all_courses(s):
-            if c.hidden:
-                continue
-            for _, sessions, _ in att.get_course_modules(s, c.id):
-                for x in sessions:
-                    if x.can_mark and x.sessid:
-                        out.append({**_plain(x), "course_id": c.id, "course": c.fullname})
-        return out
-    return _each(account, go)
-
-
-@mcp.tool(annotations=WRITE)
-def attendance_options(sessid: int, account: str = "") -> dict:
-    """Варіанти статусів для відкритого заняття (sessid з open_attendance того ж акаунта).
-    account — рівно один акаунт ("" — за замовчуванням).
-
-    УВАГА: це не просто читання. Якщо в журналі ввімкнено автостатус без пароля, ПНС
-    записує присутність уже самим відкриттям форми (тоді recorded=True). Викликай лише
-    коли користувач справді хоче відмітитись."""
-    form = _run(_single(account), lambda s: att.get_mark_form(s, sessid))
-    if form is None:
-        raise RuntimeError("Форма відмітки недоступна — заняття закрите чи вже відмічене")
-    return {
-        "statuses": _plain(form.statuses),
-        "needs_password": form.password_field is not None,
-        "recorded": form.recorded,
-        "suggested_present": att.present_status_id(form),
-    }
-
-
-@mcp.tool(annotations=WRITE)
-def attendance_mark(sessid: int, statusid: str, password: str | None = None, account: str = "") -> dict:
-    """Відмітитись на занятті. statusid — з attendance_options (suggested_present = «присутній»),
-    password — якщо викладач поставив пароль на заняття. account — рівно один акаунт."""
-    label = _run(_single(account), lambda s: att.submit_mark(s, sessid, statusid, password))
-    if label is None:
-        raise RuntimeError("ПНС не прийняв відмітку (невірний пароль, статус чи заняття вже закрите)")
-    return {"ok": True, "status": label}
 
 
 # ── файли ─────────────────────────────────────────────────────────────────────
