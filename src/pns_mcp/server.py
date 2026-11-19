@@ -6,6 +6,7 @@
     PNS_MAX_PARALLEL                             скільки акаунтів опитувати одночасно (5)
     PNS_DOWNLOAD_DIR                             куди download_files зберігає файли (~/Downloads/pns-mcp)
     PNS_MAX_DOWNLOAD_MB                          ліміт розміру одного файлу (500)
+    PNS_COURSES_DIR                              куди sync_course вивантажує курси (~/ПНС)
     PNS_BASE_URL                                 за замовчуванням https://pns.hneu.edu.ua
 
 Кожен інструмент приймає account: "" — акаунт за замовчуванням, "anna" — один акаунт,
@@ -46,6 +47,9 @@ from pns_mcp.moodle.assign_page import parse_assign_intro
 from pns_mcp.moodle.auth import BadCredentials, MoodleSession, login
 from pns_mcp.moodle.course_page import parse_course_page
 from pns_mcp.moodle.soup import main_soup
+from pns_mcp.moodle import sync as sync_mod
+from pns_mcp.moodle import text as text_mod
+from pns_mcp.moodle.ws import WS
 
 
 def _load_env_file() -> None:
@@ -127,6 +131,16 @@ _ALIASES, _LOOKUP = _load_aliases()
 _MAX_PARALLEL = max(1, int(os.environ.get("PNS_MAX_PARALLEL") or 5))
 DOWNLOAD_DIR = Path(os.path.expanduser(os.environ.get("PNS_DOWNLOAD_DIR") or "~/Downloads/pns-mcp"))
 _MAX_DOWNLOAD_MB = max(1, int(os.environ.get("PNS_MAX_DOWNLOAD_MB") or 500))
+COURSES_DIR = Path(os.path.expanduser(os.environ.get("PNS_COURSES_DIR") or "~/ПНС"))
+_ws_clients: dict[str, WS] = {}
+
+
+def _ws(name: str) -> WS:
+    """Клієнт мобільного веб-сервісу акаунта (токен береться при першому виклику)."""
+    if name not in _ws_clients:
+        user, pwd = _ACCOUNTS[name]
+        _ws_clients[name] = WS(BASE_URL, user, pwd)
+    return _ws_clients[name]
 
 
 def _default_name() -> str:
@@ -285,20 +299,22 @@ def list_courses(include_hidden: bool = False, account: str = "") -> Any:
 
 
 @mcp.tool(annotations=READ)
-def deadlines(days_ahead: int = 60, days_back: int = 14, account: str = "") -> Any:
+def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False, account: str = "") -> Any:
     """Події календаря ПНС (здача робіт, тести) від days_back днів тому до days_ahead уперед.
     overdue=True — термін минув, а робота досі чекає дії (не здана).
-    actionable=False — дію вже виконано (робота здана)."""
+    actionable=False — дію вже виконано (робота здана).
+    Zoom-пари за замовчуванням прибрано (їх десятки, розклад — у schedule); with_zoom=True — повернути."""
     def go(s: MoodleSession) -> list[dict]:
-        names = {c.id: c.fullname for c in ajax.get_all_courses(s)}
+        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in ajax.get_all_courses(s)}
         now = datetime.now(tz=_KYIV)
         out = []
         for d in ajax.get_deadlines(s, days_ahead=max(1, min(180, days_ahead)),
                                     days_back=max(0, min(90, days_back))):
-            row = _plain(d)
-            row["course"] = names.get(d.course_id, "")
-            row["overdue"] = d.due < now and d.actionable
-            out.append(row)
+            if d.modulename == "zoom" and not with_zoom:
+                continue
+            out.append({"course": names.get(d.course_id, ""), "course_id": d.course_id, "name": d.name,
+                        "due": _plain(d.due), "module": d.modulename, "url": d.url,
+                        "actionable": d.actionable, "overdue": d.due < now and d.actionable})
         return out
     return _each(account, go)
 
@@ -330,7 +346,8 @@ def personal_plan(account: str = "") -> Any:
 @mcp.tool(annotations=READ)
 def grades_overview(account: str = "") -> Any:
     """Підсумкові бали по всіх курсах (звіт «Огляд оцінок» ПНС), з ECTS якщо є."""
-    return _each(account, lambda s: _plain(grades.get_overview(s)))
+    return _each(account, lambda s: [
+        {**_plain(g), "course_name": sync_mod.course_dir_name(g.course_name)} for g in grades.get_overview(s)])
 
 
 @mcp.tool(annotations=READ)
@@ -538,6 +555,53 @@ def download_files(targets: list[str], only: list[str] | None = None, subdir: st
     return _run(name, go)
 
 
+# ── робоча тека курсу ─────────────────────────────────────────────────────────
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+def sync_course(course_id: int, folder: str = "", max_mb: int = 50, with_submissions: bool = True,
+                dry_run: bool = False, account: str = "") -> dict:
+    """Вивантажити курс у робочу теку, щоб робити лаби на місці. У ПНС нічого не змінює.
+
+    Тека: PNS_COURSES_DIR (за замовчуванням ~/ПНС) / <назва курсу або folder> /
+      README.md         — роботи з термінами, статусом, оцінкою; посилання; тести; нотатки викладача
+      ЛРn/пнс/          — умова (<завдання>.md з текстом і статусом), файли умови, шаблони, софт
+      ЛРn/пнс/здано/    — що студент уже здав; ЛРn/пнс/відгук/ — файли відгуку викладача
+      ЛРn/моє/          — для роботи студента, синк сюди НЕ пише
+      Загальне/пнс/, <розділ>/пнс/ — матеріали без номера роботи
+    Поруч із кожним docx/pptx/pdf кладеться <файл>.md з текстом — читай його замість бінарника.
+
+    Повторний виклик докачує лише нове/змінене. Файли понад max_mb МБ не качаються, а
+    перелічуються (skipped_too_big). dry_run=True — лише показати, що буде скачано.
+    Робота з Claude Code: відкрий сесію в теці курсу або читай файли за шляхом із dir.
+    account — рівно один акаунт."""
+    name = _single(account)
+    max_bytes = max(1, min(_MAX_DOWNLOAD_MB, max_mb)) * 2**20
+    return _run(name, lambda s: sync_mod.sync(_ws(name), s.client, BASE_URL, course_id, COURSES_DIR,
+                                              folder, max_bytes, with_submissions, dry_run))
+
+
+@mcp.tool(annotations=READ)
+def read_course_file(path: str, max_chars: int = 20000) -> dict:
+    """Текст файлу з теки, яку вивантажив sync_course (для клієнтів без доступу до диска,
+    напр. Claude Desktop). path — повний шлях або відносно PNS_COURSES_DIR. Для docx/pptx/pdf
+    віддає текстову копію (.md), для .md/.txt — сам файл."""
+    p = Path(os.path.expanduser(path))
+    p = (p if p.is_absolute() else COURSES_DIR / p).resolve()
+    if COURSES_DIR.resolve() not in p.parents:
+        raise ValueError(f"Лише файли всередині {COURSES_DIR}")
+    side = p.with_name(p.name + ".md")
+    if side.exists():
+        text = side.read_text(encoding="utf-8")
+    elif p.suffix.lower() in (".md", ".txt", ".csv"):
+        text = p.read_text(encoding="utf-8", errors="replace")
+    else:
+        text = text_mod.extract(p)
+        if text is None:
+            raise ValueError("Текст з цього формату не дістати")
+    limit = max(500, min(200000, max_chars))
+    return {"path": str(p), "text": text[:limit], "truncated": len(text) > limit}
+
+
 # ── огляд курсу ───────────────────────────────────────────────────────────────
 
 @mcp.tool(annotations=READ)
@@ -645,7 +709,8 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
 
 
 # Опис параметра account — у кінець опису кожного читаючого інструмента, що його приймає
-for _tool in mcp._tool_manager.list_tools():
+# (лише коли акаунтів кілька: з одним це ~4,5 тис. символів шуму в кожному запиті)
+for _tool in mcp._tool_manager.list_tools() if len(_ACCOUNTS) > 1 else []:
     if "account" in _tool.parameters.get("properties", {}) and "рівно один акаунт" not in _tool.description:
         _tool.description = _tool.description.rstrip() + "\n" + ACCOUNT_DOC
 
