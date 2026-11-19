@@ -69,3 +69,25 @@ def test_due_state():
     assert sync.due_state(a, now, now) == "old"                                   # до старту курсу
     assert sync.due_state({**a, "due": now - 400 * day}, 0, now) == "old"         # 2022 у курсі 2026
     assert sync.due_state({**a, "due": now + day}, 0, now) == ""
+
+
+def test_todo_groups_and_text():
+    from datetime import datetime, timedelta
+    from pns_mcp.moodle import todo
+    now = datetime(2026, 11, 19, 12, 0, tzinfo=todo.KYIV)
+    ev = lambda name, due, inst=1, act=True, mod="assign": {
+        "course": "Веб", "name": name + " завершується", "due": due, "module": mod, "instance": inst,
+        "url": "u", "actionable": act, "eventtype": "due"}
+    events = [ev("ЛР4", now - timedelta(days=6), 4), ev("ЛР2", now - timedelta(days=9), 2),
+              ev("ЛР5", now + timedelta(days=2)), ev("ЛР9", now + timedelta(days=30)),
+              ev("ЛР1", now - timedelta(days=3), act=False),                 # здано
+              ev("Вхідний", datetime(2022, 9, 17, tzinfo=todo.KYIV))]         # минулий потік
+    plan = {"semesters": [{"semester": "7", "courses": [{"name": "Поточний", "grade": 10, "grade_raw": "10"}]},
+                          {"semester": "6", "courses": [{"name": "Вишмат", "grade": 41, "grade_raw": "41", "kind": "exam"}]}]}
+    r = todo.build(events, {2: int((now - timedelta(days=1)).timestamp())}, plan, now)
+    assert [x["work"] for x in r["late_accepting"]] == ["ЛР4"]
+    assert [x["work"] for x in r["late_closed"]] == ["ЛР2"]
+    assert [x["work"] for x in r["urgent"]] == ["ЛР5"] and [x["work"] for x in r["later"]] == ["ЛР9"]
+    assert [d["course"] for d in r["academic_debts"]] == ["Вишмат"]
+    assert "сб 21.11 о 12:00, через 2 дні" in r["summary"]
+    assert todo.human_due(datetime(2026, 11, 13, 1, 0, tzinfo=todo.KYIV), now).startswith("пт 13.11 о 01:00 (ніч з 12 на 13)")

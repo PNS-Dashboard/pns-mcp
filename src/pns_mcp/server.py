@@ -49,6 +49,7 @@ from pns_mcp.moodle.course_page import parse_course_page
 from pns_mcp.moodle.soup import main_soup
 from pns_mcp.moodle import sync as sync_mod
 from pns_mcp.moodle import text as text_mod
+from pns_mcp.moodle import todo as todo_mod
 from pns_mcp.moodle.ws import WS
 
 
@@ -82,8 +83,10 @@ INSTRUCTIONS = """\
 термін, що піде і що буде замінено, problems. Здавай (confirm=True) лише після явного «так»
 саме на цю здачу; finalize і accept_statement — окремі питання.
 
-Що горить: deadlines (події календаря) + course_overview() по всіх курсах, бо не кожна робота
-має подію. Роботу без терміну давай окремим списком.
+«Що мені здати?», «чи є борги?», «що горить?» — виклич todo. Його summary уже написаний для
+людини: покажи як є (групи, курс жирним, коли здати), потім одним-двома реченнями — з чого
+почати (спершу борги, які ще приймають, потім найближчий термін). Не переказуй сирий JSON
+і не називай id. Якщо людина хоче деталей по роботі — sync_course або submission_status.
 
 Особливості ПНС:
 - час київський; «18.11, 05:00» — це ніч з 17-го на 18-те;
@@ -327,7 +330,8 @@ def list_courses(include_hidden: bool = False, account: str = "") -> Any:
 
 @mcp.tool(annotations=READ)
 def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False, account: str = "") -> Any:
-    """Події календаря ПНС (здача робіт, тести) від days_back днів тому до days_ahead уперед.
+    """Сирі події календаря ПНС (здача робіт, тести) від days_back днів тому до days_ahead уперед.
+    На «що здати / які борги» краще todo: там уже розкладено по групах.
     overdue=True — термін минув, а робота досі чекає дії (не здана).
     actionable=False — дію вже виконано (робота здана).
     Zoom-пари за замовчуванням прибрано (їх десятки, розклад — у schedule); with_zoom=True — повернути."""
@@ -344,6 +348,36 @@ def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False
                         "actionable": d.actionable, "overdue": d.due < now and d.actionable})
         return out
     return _each(account, go)
+
+
+@mcp.tool(annotations=READ)
+def todo(account: str = "") -> dict:
+    """«Що мені здати?», «чи є в мене борги?» — головний інструмент для таких питань.
+
+    Один виклик: усе, що чекає здачі в цьому семестрі (з календаря ПНС), прострочене з
+    позначкою «ще приймають» чи «вже ні» і академборги минулих семестрів з кабінету.
+    summary — готовий текст для людини: показуй його як є, своїми словами лише додай,
+    з чого почати. Списки поруч — ті самі пункти з посиланнями, для подальших дій."""
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        now = datetime.now(tz=_KYIV)
+        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in ajax.get_all_courses(s)}
+        back = (now - todo_mod.semester_start(now)).days + 1
+        events = [{"course": names.get(d.course_id, ""), "name": d.name, "due": d.due, "module": d.modulename,
+                   "instance": d.instance, "url": d.url, "actionable": d.actionable, "eventtype": d.eventtype}
+                  for d in ajax.get_deadlines(s, days_ahead=180, days_back=back) if d.modulename != "zoom"]
+        try:
+            cutoffs = {a["id"]: a.get("cutoffdate") or 0
+                       for c in _ws(name).call("mod_assign_get_assignments")["courses"] for a in c["assignments"]}
+        except Exception:  # noqa: BLE001 — без cutoff прострочене просто піде в «ще приймають»
+            cutoffs = {}
+        try:
+            plan = cabinet_plan.fetch_personal_plan(s.userid, s.username)
+        except Exception:  # noqa: BLE001 — кабінет лежить: без академборгів, summary про це не бреше
+            plan = None
+        return todo_mod.build(events, cutoffs, plan, now)
+    return _run(name, go)
 
 
 # ── розклад ───────────────────────────────────────────────────────────────────
