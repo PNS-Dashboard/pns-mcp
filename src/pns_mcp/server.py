@@ -53,6 +53,7 @@ from pns_mcp.moodle import text as text_mod
 from pns_mcp.moodle import todo as todo_mod
 from pns_mcp.moodle import semester as semester_mod
 from pns_mcp.moodle.ws import WS
+from pns_mcp import version as version_mod
 
 
 def _load_env_file() -> None:
@@ -345,8 +346,10 @@ def list_accounts() -> list[dict]:
 
 @mcp.tool(annotations=READ)
 def whoami(account: str = "") -> Any:
-    """Під ким залогінений сервер у ПНС: userid і ПІБ."""
-    return _each(account, lambda s: {"userid": s.userid, "fullname": s.fullname, "base_url": BASE_URL})
+    """Під ким залогінений сервер у ПНС: userid і ПІБ, а ще версія pns-mcp і чи є новіша."""
+    return _each(account, lambda s: {"userid": s.userid, "fullname": s.fullname, "base_url": BASE_URL,
+                                     "pns_mcp_version": version_mod.__version__,
+                                     "update": version_mod.update_note() or None})
 
 
 @mcp.tool(annotations=READ)
@@ -379,6 +382,14 @@ def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False
     return _each(account, go)
 
 
+def _with_update_note(result: dict) -> dict:
+    """Стара версія — агент скаже про це в тій самій відповіді, яку людина й так читає."""
+    note = version_mod.update_note()
+    if note:
+        result["summary"] = f"{result['summary']}\n\n{note}"
+    return result
+
+
 @mcp.tool(annotations=READ)
 def my_semester(account: str = "") -> dict:
     """«Паспорт студента» на поточний семестр — почни з нього розмову про навчання.
@@ -406,7 +417,7 @@ def my_semester(account: str = "") -> dict:
                 return cid, None
         with ThreadPoolExecutor(max_workers=6) as pool:
             cards = dict(pool.map(card, courses))
-        return semester_mod.build(plan, courses, events, cards, now)
+        return _with_update_note(semester_mod.build(plan, courses, events, cards, now))
     return _run(name, go)
 
 
@@ -510,7 +521,7 @@ def todo(account: str = "") -> dict:
             plan = cabinet_plan.fetch_personal_plan(s.userid, s.username)
         except Exception:  # noqa: BLE001 — кабінет лежить: без академборгів, summary про це не бреше
             plan = None
-        return todo_mod.build(events, cutoffs, plan, now)
+        return _with_update_note(todo_mod.build(events, cutoffs, plan, now))
     return _run(name, go)
 
 
@@ -941,6 +952,7 @@ def main() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
+    version_mod.start_check()
     mcp.run()
 
 
