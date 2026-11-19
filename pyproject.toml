@@ -13,9 +13,13 @@ dependencies = [
     "pypdf>=4",         # текст із pdf для sync_course
 ]
 
+[project.optional-dependencies]
+connector = ["uvicorn>=0.30"]   # лише для сервісу-конектора (pns-mcp-connector), не для локального запуску
+
 [project.scripts]
 pns-mcp = "pns_mcp.server:main"
 pns-mcp-setup = "pns_mcp.setup:main"
+pns-mcp-connector = "pns_mcp.connector:main"
 
 [build-system]
 requires = ["hatchling"]
