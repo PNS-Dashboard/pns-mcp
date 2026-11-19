@@ -26,6 +26,7 @@ import os
 import re
 import sys
 import threading
+import time
 from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -256,6 +257,49 @@ class SessionExpired(RuntimeError):
 
 
 _sessions: dict[str, MoodleSession] = {}
+
+# ── короткий кеш ──────────────────────────────────────────────────────────────
+# my_semester, todo, deadlines і tech_card в одній розмові тягнуть ті самі курси, календар
+# і план з кабінету. Кеш на пару хвилин робить другий виклик миттєвим і не смикає ПНС.
+CACHE_TTL = float(os.environ.get("PNS_CACHE_TTL") or 120)
+_cache: dict[tuple, tuple[float, Any]] = {}
+
+
+def _cached(user: str, key: tuple, fn: Callable[[], T]) -> T:
+    """fn() з кешу на CACHE_TTL секунд; user — логін ПНС, щоб акаунти не змішувались."""
+    k, now = (user, *key), time.monotonic()
+    hit = _cache.get(k)
+    if hit and now - hit[0] < CACHE_TTL:
+        return hit[1]
+    if len(_cache) > 2000:   # ponytail: грубе прибирання; LRU — якщо в конектора будуть тисячі людей
+        _cache.clear()
+    value = fn()
+    _cache[k] = (now, value)
+    return value
+
+
+def _forget(user: str) -> None:
+    """Після здачі роботи — свіжі дані: календар і статуси змінились."""
+    for k in [k for k in _cache if k[0] == user]:
+        _cache.pop(k, None)
+
+
+def _courses(s: MoodleSession) -> list:
+    return _cached(s.username, ("courses",), lambda: ajax.get_all_courses(s))
+
+
+def _deadlines(s: MoodleSession, days_ahead: int, days_back: int) -> list:
+    return _cached(s.username, ("deadlines", days_ahead, days_back),
+                   lambda: ajax.get_deadlines(s, days_ahead=days_ahead, days_back=days_back))
+
+
+def _plan(s: MoodleSession) -> dict:
+    return _cached(s.username, ("plan",), lambda: cabinet_plan.fetch_personal_plan(s.userid, s.username))
+
+
+def _contents(name: str, user: str, course_id: int) -> list:
+    return _cached(user, ("contents", course_id),
+                   lambda: _ws(name).call("core_course_get_contents", courseid=course_id))
 _locks: dict[str, threading.Lock] = {name: threading.Lock() for name in _ACCOUNTS}
 T = TypeVar("T")
 
@@ -373,7 +417,7 @@ def list_courses(include_hidden: bool = False, account: str = "") -> Any:
     """Усі курси, на які зарахований студент (id — moodle id для інших інструментів).
     include_hidden=True — разом з архівними/прихованими."""
     return _each(account, lambda s: _plain(
-        [c for c in ajax.get_all_courses(s) if include_hidden or not c.hidden]))
+        [c for c in _courses(s) if include_hidden or not c.hidden]))
 
 
 @tool(annotations=READ)
@@ -384,11 +428,10 @@ def deadlines(days_ahead: int = 60, days_back: int = 14, with_zoom: bool = False
     actionable=False — дію вже виконано (робота здана).
     Zoom-пари за замовчуванням прибрано (їх десятки, розклад — у schedule); with_zoom=True — повернути."""
     def go(s: MoodleSession) -> list[dict]:
-        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in ajax.get_all_courses(s)}
+        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in _courses(s)}
         now = datetime.now(tz=_KYIV)
         out = []
-        for d in ajax.get_deadlines(s, days_ahead=max(1, min(180, days_ahead)),
-                                    days_back=max(0, min(90, days_back))):
+        for d in _deadlines(s, max(1, min(180, days_ahead)), max(0, min(90, days_back))):
             if d.modulename == "zoom" and not with_zoom:
                 continue
             out.append({"course": names.get(d.course_id, ""), "course_id": d.course_id, "name": d.name,
@@ -409,17 +452,16 @@ def my_semester(account: str = "") -> dict:
 
     def go(s: MoodleSession) -> dict:
         now = datetime.now(tz=_KYIV)
-        plan = cabinet_plan.fetch_personal_plan(s.userid, s.username)
-        courses = {c.id: sync_mod.course_dir_name(c.fullname) for c in ajax.get_all_courses(s) if not c.hidden}
+        plan = _plan(s)
+        courses = {c.id: sync_mod.course_dir_name(c.fullname) for c in _courses(s) if not c.hidden}
         back = (now - todo_mod.semester_start(now)).days + 1
         events = [{"course_id": d.course_id, "name": d.name, "due": d.due, "actionable": d.actionable,
                    "eventtype": d.eventtype}
-                  for d in ajax.get_deadlines(s, days_ahead=180, days_back=back) if d.modulename != "zoom"]
-        ws = _ws(name)
+                  for d in _deadlines(s, 180, back) if d.modulename != "zoom"]
 
         def card(cid: int) -> tuple[int, str | None]:
             try:
-                found = semester_mod.find_card(ws.call("core_course_get_contents", courseid=cid))
+                found = semester_mod.find_card(_contents(name, s.username, cid))
                 return cid, found["name"] if found else None
             except Exception:  # noqa: BLE001 — не вдалось глянути курс: «не знайдено», решта працює
                 return cid, None
@@ -439,7 +481,7 @@ def tech_card(course_id: int, max_chars: int = 30000, account: str = "") -> dict
     name = _single(account)
 
     def go(s: MoodleSession) -> dict:
-        found = semester_mod.find_card(_ws(name).call("core_course_get_contents", courseid=course_id))
+        found = semester_mod.find_card(_contents(name, s.username, course_id))
         if not found:
             return {"found": False, "note": "Файлу тех. карти в курсі немає. Розподіл балів часто є в "
                                             "силабусі чи робочій програмі (розділ «Загальне»), інакше — у викладача."}
@@ -474,18 +516,18 @@ def todo(account: str = "") -> dict:
 
     def go(s: MoodleSession) -> dict:
         now = datetime.now(tz=_KYIV)
-        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in ajax.get_all_courses(s)}
+        names = {c.id: sync_mod.course_dir_name(c.fullname) for c in _courses(s)}
         back = (now - todo_mod.semester_start(now)).days + 1
         events = [{"course": names.get(d.course_id, ""), "name": d.name, "due": d.due, "module": d.modulename,
                    "instance": d.instance, "url": d.url, "actionable": d.actionable, "eventtype": d.eventtype}
-                  for d in ajax.get_deadlines(s, days_ahead=180, days_back=back) if d.modulename != "zoom"]
+                  for d in _deadlines(s, 180, back) if d.modulename != "zoom"]
         try:
             cutoffs = {a["id"]: a.get("cutoffdate") or 0
                        for c in _ws(name).call("mod_assign_get_assignments")["courses"] for a in c["assignments"]}
         except Exception:  # noqa: BLE001 — без cutoff прострочене просто піде в «ще приймають»
             cutoffs = {}
         try:
-            plan = cabinet_plan.fetch_personal_plan(s.userid, s.username)
+            plan = _plan(s)
         except Exception:  # noqa: BLE001 — кабінет лежить: без академборгів, summary про це не бреше
             plan = None
         return todo_mod.build(events, cutoffs, plan, now)
@@ -511,7 +553,7 @@ def personal_plan(account: str = "") -> Any:
     semesters: [{semester, n, courses: [{name, grade, grade_raw, hours, credits, teacher, date,
     kind}]}], новіші семестри першими. kind: exam (екзамен) | zalik (залік) | ""."""
     return _each(account, lambda s: _plain(
-        cabinet_plan.fetch_personal_plan(s.userid, s.username)))
+        _plan(s)))
 
 
 # ── оцінки ────────────────────────────────────────────────────────────────────
@@ -754,7 +796,7 @@ def course_overview(course_ids: list[int] | None = None, with_files: bool = True
     Матеріали прив'язуються до робіт за номером у назві («ЛР № 6», «ЛР8-9»); те, що не
     прив'язалось, — у course_materials, тож переглядай і його."""
     def go(s: MoodleSession) -> list[dict]:
-        ids = course_ids or [c.id for c in ajax.get_all_courses(s) if not c.hidden]
+        ids = course_ids or [c.id for c in _courses(s) if not c.hidden]
         out = []
         for cid in ids:
             try:
@@ -828,6 +870,7 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
         if problems:
             raise RuntimeError("Не здаю: " + "; ".join(problems))
         sub.submit(s.client, cmid, form, local, mode, finalize, accept_statement)
+        _forget(s.username)
         after = sub.status(s.client, cmid)
         uploaded = {f["name"] for f in local}
         missing = sorted(uploaded - set(after["submitted_files"]))
