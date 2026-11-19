@@ -672,23 +672,12 @@ def course_attendance(course_id: int, account: str = "") -> Any:
 @tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def download_files(targets: list[str], only: list[str] | None = None, subdir: str = "",
                    list_only: bool = False, overwrite: bool = False, account: str = "") -> dict:
-    """Скачати файли з ПНС на комп'ютер користувача (у теку завантажень, PNS_DOWNLOAD_DIR,
-    за замовчуванням ~/Downloads/pns-mcp). Нічого не змінює в самому ПНС.
-
-    targets — що качати, кожен елемент один із:
-      * url модуля з course_contents: resource (файл), folder (уся тека), assign (файли умови
-        завдання від викладача, не здані роботи), url (зовнішнє посилання — не качається,
-        повертається в external);
-      * пряме посилання .../pluginfile.php/... ;
-      * просто cmid модуля ("522617").
-    only — лише файли, в імені яких є хоч один із цих фрагментів (без регістру), напр. ["ЛР-06", ".zip"].
-    subdir — підтека всередині теки завантажень, напр. "АКіКМ/ЛР6" (без «..» та абсолютних шляхів).
-    list_only=True — лише показати, що буде скачано, без запису на диск.
-    overwrite=False — існуючий файл не перезаписується, новий отримує суфікс « (1)».
-    account — рівно один акаунт ("" — за замовчуванням).
-
-    Відповідь: {dir, saved: [{name, path, size, source}], listed, external: [{target, name, link}],
-    errors: [{target, error}]}."""
+    """Скачати файли з ПНС у теку завантажень (PNS_DOWNLOAD_DIR, ~/Downloads/pns-mcp). ПНС не змінює.
+    targets: url модуля з course_contents (resource, folder, assign — файли умови; url — зовнішнє
+    посилання, повернеться в external), пряме посилання pluginfile.php або cmid.
+    only — фрагменти імені файлу без регістру, напр. ["ЛР-06", ".zip"]. subdir — підтека, напр. "АКіКМ/ЛР6".
+    list_only — лише показати. overwrite=False — новий файл отримує « (1)». account — рівно один акаунт.
+    → {dir, saved, listed, external, errors}."""
     name = _single(account)
     if not targets:
         raise ValueError("targets порожній — передай url модуля, pluginfile.php чи cmid")
@@ -731,20 +720,11 @@ def download_files(targets: list[str], only: list[str] | None = None, subdir: st
 @tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def sync_course(course_id: int, folder: str = "", max_mb: int = 50, with_submissions: bool = True,
                 dry_run: bool = False, account: str = "") -> dict:
-    """Вивантажити курс у робочу теку, щоб робити лаби на місці. У ПНС нічого не змінює.
-
-    Тека: PNS_COURSES_DIR (за замовчуванням ~/ПНС) / <назва курсу або folder> /
-      README.md         — роботи з термінами, статусом, оцінкою; посилання; тести; нотатки викладача
-      ЛРn/пнс/          — умова (<завдання>.md з текстом і статусом), файли умови, шаблони, софт
-      ЛРn/пнс/здано/    — що студент уже здав; ЛРn/пнс/відгук/ — файли відгуку викладача
-      ЛРn/моє/          — для роботи студента, синк сюди НЕ пише
-      Загальне/пнс/, <розділ>/пнс/ — матеріали без номера роботи
-    Поруч із кожним docx/pptx/pdf кладеться <файл>.md з текстом — читай його замість бінарника.
-
-    Повторний виклик докачує лише нове/змінене. Файли понад max_mb МБ не качаються, а
-    перелічуються (skipped_too_big). dry_run=True — лише показати, що буде скачано.
-    У теці курсу ще й CLAUDE.md і AGENTS.md — правила для агента, що відкрив там сесію.
-    Інший акаунт (не за замовчуванням) — у підтеці з його ім'ям: ~/ПНС/Катя/<курс>/.
+    """Вивантажити курс у робочу теку для лаб: PNS_COURSES_DIR (~/ПНС) / <курс або folder>. ПНС не змінює.
+    README.md — роботи, терміни, статуси, оцінки, посилання; ЛРn/пнс/ — умова (<завдання>.md), файли,
+    софт; ЛРn/пнс/здано/ і відгук/ — здане й відгук; ЛРn/моє/ — для роботи студента (синк не чіпає).
+    Поруч із docx/pptx/pdf — <файл>.md з текстом. Повторний виклик докачує лише нове; файли понад
+    max_mb — у skipped_too_big; dry_run — лише показати. Інший акаунт — у ~/ПНС/<ім'я>/.
     account — рівно один акаунт."""
     name = _single(account)
     max_bytes = max(1, min(_MAX_DOWNLOAD_MB, max_mb)) * 2**20
@@ -785,17 +765,11 @@ def read_course_file(path: str, max_chars: int = 20000) -> dict:
 
 @tool(annotations=READ)
 def course_overview(course_ids: list[int] | None = None, with_files: bool = True, account: str = "") -> Any:
-    """Повний розбір курсу ОДНИМ викликом — замість десятків course_contents / submission_status /
-    download_files. Для кожної роботи (лабораторна, практична, контрольна, інші завдання):
-    завдання на здачу зі статусом, терміном, оцінкою, зданими файлами, файлами умови й правилом
-    імені файлу (rules); тести; матеріали (умова, приклад, софт, відео) з іменами файлів і
-    зовнішніми посиланнями. Окремо — спільні матеріали курсу (софт, шаблони, література) і
-    текстові мітки з датами (notes). Нічого не змінює в ПНС.
-
-    course_ids — список id курсів; None — усі видимі курси (довго: кілька секунд на курс).
-    with_files=False — без імен файлів у теках і ресурсах (швидше).
-    Матеріали прив'язуються до робіт за номером у назві («ЛР № 6», «ЛР8-9»); те, що не
-    прив'язалось, — у course_materials, тож переглядай і його."""
+    """Повний розбір курсу одним викликом замість багатьох course_contents / submission_status.
+    По кожній роботі: завдання зі статусом, терміном, оцінкою, зданими файлами, файлами умови й rules
+    (правило імені файлу), тести, матеріали й посилання. Окремо course_materials (те, що не
+    прив'язалось до роботи, — дивись і його) і notes. ПНС не змінює.
+    course_ids=None — усі видимі курси (кілька секунд на курс). with_files=False — швидше, без імен файлів."""
     def go(s: MoodleSession) -> list[dict]:
         ids = course_ids or [c.id for c in _courses(s) if not c.hidden]
         out = []
@@ -821,21 +795,15 @@ def submission_status(cmid: int, account: str = "") -> Any:
 @tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
 def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confirm: bool = False,
                       finalize: bool = False, accept_statement: bool = False, account: str = "") -> dict:
-    """Здати роботу в завдання ПНС від імені студента: завантажити локальні файли як відповідь.
+    """Здати роботу в завдання ПНС: завантажити локальні файли як відповідь.
 
     ПОРЯДОК ОБОВ'ЯЗКОВИЙ:
-      1. Виклик з confirm=False (за замовчуванням) — лише ПЕРЕВІРКА, у ПНС нічого не змінюється.
-         Повертає завдання, термін, що вже здано, ліміти, локальні файли та problems.
-      2. Покажи користувачу цей підсумок (яке завдання, які файли, що буде замінено) і отримай
-         від нього явне «так». Без явного підтвердження в чаті confirm=True НЕ викликай.
-      3. Повтори той самий виклик з confirm=True — робота здається.
-
-    cmid — id завдання з course_contents. files — шляхи до файлів на комп'ютері користувача.
-    mode: "replace" — прибрати вже здані файли і покласти нові; "add" — додати до зданих.
-    finalize=True — якщо в завданні є окрема кнопка «Надіслати на оцінювання», натиснути її
-    (після цього змінити роботу зазвичай вже не можна). accept_statement=True — погодитись із
-    заявою про авторство, якщо завдання її вимагає (лише коли користувач погодився).
-    account — рівно один акаунт ("" — за замовчуванням)."""
+      1. confirm=False — лише ПЕРЕВІРКА (завдання, термін, що здано, ліміти, problems); ПНС не змінюється.
+      2. Покажи підсумок (завдання, файли, що буде замінено) і отримай явне «так» користувача.
+      3. Той самий виклик з confirm=True. Без явного «так» у чаті confirm=True НЕ викликай.
+    cmid — з course_contents; files — шляхи на комп'ютері. mode: "replace" — замінити здане, "add" — додати.
+    finalize=True — натиснути «Надіслати на оцінювання» (після цього міняти зазвичай не можна).
+    accept_statement=True — заява про авторство, лише коли користувач погодився. account — рівно один акаунт."""
     if mode not in ("replace", "add"):
         raise ValueError('mode має бути "replace" або "add"')
     if not files:
