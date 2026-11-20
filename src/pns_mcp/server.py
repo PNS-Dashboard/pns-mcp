@@ -58,6 +58,7 @@ from pns_mcp.moodle import text as text_mod
 from pns_mcp.moodle import todo as todo_mod
 from pns_mcp.moodle import day as day_mod
 from pns_mcp.moodle import points as points_mod
+from pns_mcp.moodle import naming as naming_mod
 from pns_mcp.moodle import semester as semester_mod
 from pns_mcp.moodle.ws import WS
 from pns_mcp import version as version_mod
@@ -955,6 +956,26 @@ def submission_status(cmid: int, account: str = "") -> Any:
 
 
 
+def _task_text(s: MoodleSession, cmid: int, intro: str) -> str:
+    """Текст умови завдання: вступ + прикріплені файли (pdf/docx/txt, до 5 МБ) — там зазвичай
+    і правило назви файлу. Не вдалось — що є."""
+    from pns_mcp.moodle.assign_page import parse_assign_intro
+    texts = [intro or ""]
+    try:
+        page = s.client.get("/mod/assign/view.php", params={"id": cmid})
+        parsed = parse_assign_intro(page.text)
+        for f in (parsed[1] if parsed else [])[:4]:
+            ext = Path(f["name"]).suffix.lower()
+            if ext not in (".pdf", ".docx", ".txt", ".md", ".pptx"):
+                continue
+            r = s.client.get(sync_mod._session_url(f["url"]), follow_redirects=True)
+            if r.status_code == 200 and len(r.content) < 5 * 2**20:
+                texts.append(text_mod.extract_bytes(ext, r.content) or "")
+    except Exception:  # noqa: BLE001 — перевірка назви — порада, не причина зупиняти здачу
+        pass
+    return "\n".join(texts)
+
+
 def submit_allowed() -> bool:
     """Здача вимкнена, поки людина сама не ввімкне PNS_ALLOW_SUBMIT (у .env, майстрі чи
     налаштуваннях розширення). Перевірка (confirm=False) працює завжди."""
@@ -990,6 +1011,9 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
     Здача вимкнена за замовчуванням (PNS_ALLOW_SUBMIT): тоді працює лише перевірка, а next
     пояснює, як увімкнути. Кожна справжня здача пишеться в «Журнал здач.md» у теці курсів.
 
+    Перевірка ще й шукає в умові (вступ і прикріплені pdf/docx) правило назви файлу
+    («recipe-page_Прізвище_ЛР4») і кладе в warnings, якщо файл названо інакше.
+
     ПОРЯДОК ОБОВ'ЯЗКОВИЙ:
       1. confirm=False — лише ПЕРЕВІРКА (завдання, термін, що здано, ліміти, problems); ПНС не змінюється.
       2. Покажи підсумок (завдання, файли, що буде замінено) і отримай явне «так» користувача.
@@ -1023,8 +1047,19 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
                        "accepted_types": form.accepted_types or "будь-які"},
             "needs_finalize": before["needs_finalize"],
             "problems": problems,
+            "warnings": [],
         }
+        naming = naming_mod.check([f["name"] for f in local], _task_text(s, cmid, before.get("rules", "")))
+        if naming:
+            plan["naming"] = naming
+            if not naming["ok"]:
+                plan["warnings"].append(
+                    "Назва файлу, схоже, не за правилом з умови: очікується як «"
+                    + "» або «".join(naming["expected"]) + "», а є «" + "», «".join(naming["bad"])
+                    + "». Перейменуй (прізвище можна латиницею), якщо правило справді про цей файл.")
         if not confirm:
+            if plan["warnings"] and not problems:
+                plan["next_note"] = "Спершу покажи людині warnings — це не блокує здачу, але через це роботи повертають."
             plan["next"] = (SUBMIT_OFF if not submit_allowed() else
                             "Це лише перевірка. Покажи її користувачу і повтори з confirm=True "
                             "тільки після його явного підтвердження." if not problems

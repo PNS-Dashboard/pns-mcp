@@ -305,3 +305,14 @@ def test_points_card_and_breakdown():
     # не в журналі: лаби 50 − (5+10+10) = 25, контрольна 10, екзамен 40
     assert r["can_still_get"] == 10 + 10 + 25 + 10 + 40 and "Не рахую 2" in r["summary"]
     assert "74 (C) — бракує 69" in r["summary"]
+
+
+def test_naming_rule_from_condition():
+    from pns_mcp.moodle import naming
+    text = ("Завантажте архів папки recipe-page_Прізвище_ЛР4 із файлами. Personal Information — ім'я та "
+            "прізвище, місто.")
+    assert naming.patterns(text) == ["recipe-page_Прізвище_ЛР4"]                 # «прізвище» в реченні — не зразок
+    assert naming.check(["recipe-page_Malyk_ЛР4.zip"], text)["ok"]               # прізвище латиницею — ок
+    assert naming.check(["recipe page Малик ЛР4.zip"], text)["ok"]
+    assert naming.check(["lab4.zip"], text)["bad"] == ["lab4.zip"]
+    assert naming.check(["x.zip"], "Звіт здайте у форматі pdf") is None          # правила немає — мовчимо
