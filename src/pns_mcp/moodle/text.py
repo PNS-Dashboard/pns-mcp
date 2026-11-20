@@ -99,6 +99,25 @@ def pdf_text(data: bytes) -> str:
                        for i, p in enumerate(pages, 1))
 
 
+def pdf_table_text(data: bytes) -> str:
+    """Таблиці pdf як рядки з клітинками через « | » — як у xlsx_text.
+
+    Звичайний extract_text рве таблицю тех. карти на окремі числа; режим layout зберігає
+    колонки пробілами, тож ріжемо рядок за 2+ пробілами. Потрібно для points (тех. карти ЗІ,
+    РПО — у pdf)."""
+    import logging
+
+    from pypdf import PdfReader
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
+    out = []
+    for page in PdfReader(io.BytesIO(data)).pages:
+        for line in (page.extract_text(extraction_mode="layout") or "").splitlines():
+            cells = [c for c in re.split(r"\s{2,}", line.strip()) if c]
+            if cells:
+                out.append(" | ".join(cells))
+    return "\n".join(out)
+
+
 def extract(path: Path) -> str | None:
     """Текст файлу або None, якщо формат не підтримується чи файл битий."""
     try:

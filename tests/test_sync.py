@@ -316,3 +316,17 @@ def test_naming_rule_from_condition():
     assert naming.check(["recipe page Малик ЛР4.zip"], text)["ok"]
     assert naming.check(["lab4.zip"], text)["bad"] == ["lab4.zip"]
     assert naming.check(["x.zip"], "Звіт здайте у форматі pdf") is None          # правила немає — мовчимо
+
+
+def test_points_parse_pdf_layout_rows():
+    """pdf тех. карти після pdf_table_text: клітинки через « | », як у xlsx."""
+    from pns_mcp.moodle import points
+    rows = ("НАКОПИЧУВАННЯ БАЛІВ З НАВЧАЛЬНОЇ ДИСЦИПЛІНИ\n"
+            "Контрольні заходи | Навчальні тижні | Сесія\n"
+            "1 | 2 | 3 | 4 | 5\n"
+            "Кількість балів\n"
+            "Лабораторні заняття | 12 | 12 | 14 | 14 | 14 | 16 | 18 | 100\n"
+            "ВСЬОГО балів на тиждень | 12 | 12 | 100\n")
+    card = points.parse_card(rows)
+    assert card == [{"name": "Лабораторні заняття", "kind": "lab", "total": 100.0,
+                     "items": [12.0, 12.0, 14.0, 14.0, 14.0, 16.0, 18.0]}]

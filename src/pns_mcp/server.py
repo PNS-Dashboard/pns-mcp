@@ -576,7 +576,10 @@ def points(course_id: int, account: str = "") -> dict:
         items = grades.get_course_grades(s, course_id)
         total, _ = grades.course_total(items)
         try:
-            _, text = _card_text(name, s, course_id)
+            found, text = _card_text(name, s, course_id)
+            if found and found["name"].lower().endswith(".pdf"):    # pdf — таблицю беремо з layout
+                text = _cached(s.username, ("card_table", course_id), lambda: text_mod.pdf_table_text(
+                    s.client.get(sync_mod._session_url(found["url"]), follow_redirects=True).content))
         except Exception:  # noqa: BLE001 — без карти: лише журнал, summary про це скаже
             text = None
         card = points_mod.parse_card(text or "")
@@ -1061,7 +1064,22 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
             "problems": problems,
             "warnings": [],
         }
-        naming = naming_mod.check([f["name"] for f in local], _task_text(s, cmid, before.get("rules", "")))
+        task_text = _task_text(s, cmid, before.get("rules", ""))
+        naming = naming_mod.check([f["name"] for f in local], task_text)
+        # зміст: умову й текст звіту — агенту, щоб він сам звірив, чи закрито всі пункти
+        # (вирішувати за людину сервер не береться — лише дає обидва тексти поруч)
+        reports = {}
+        for f in local:
+            ext = Path(f["name"]).suffix.lower()
+            if ext in (".docx", ".pdf", ".txt", ".md", ".pptx"):
+                body = text_mod.extract(Path(f["path"])) if f.get("path") else None
+                if body:
+                    reports[f["name"]] = body[:6000]
+        if reports and task_text.strip():
+            plan["condition_excerpt"] = task_text.strip()[:6000]
+            plan["report_excerpts"] = reports
+            plan["content_check"] = ("Звір report_excerpts з condition_excerpt: перелічи людині пункти умови, "
+                                     "яких у звіті не видно, — до здачі, а не після.")
         if naming:
             plan["naming"] = naming
             if not naming["ok"]:
