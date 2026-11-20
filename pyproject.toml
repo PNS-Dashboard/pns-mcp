@@ -3,7 +3,7 @@ name = "pns-mcp"
 version = "0.4.0"
 description = "MCP-сервер для ПНС ХНЕУ (pns.hneu.edu.ua): курси, дедлайни, оцінки, відвідуваність"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"   # soupsieve 4 (CVE-2026-126190 виправлено) не ставиться на 3.11.0–3.11.4
 dependencies = [
     "mcp>=1.9,<2",
     "httpx>=0.28",

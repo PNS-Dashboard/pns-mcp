@@ -77,7 +77,7 @@ def manifest(version: str, description: str) -> dict:
         },
         "tools_generated": True,
         "prompts_generated": True,
-        "compatibility": {"platforms": ["darwin", "win32", "linux"], "runtimes": {"python": ">=3.11"}},
+        "compatibility": {"platforms": ["darwin", "win32", "linux"], "runtimes": {"python": ">=3.11.5"}},
         "keywords": ["ПНС", "ХНЕУ", "moodle", "навчання"],
         "license": "MIT",
     }
