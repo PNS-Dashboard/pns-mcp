@@ -272,3 +272,47 @@ def test_submit_off_by_default_and_journal(tmp_path, monkeypatch):
     server._journal({"assignment": "ЛР 6", "cmid": 8, "files": ["a.zip"], "result": "❌ помилка"})
     text = (tmp_path / "Журнал здач.md").read_text(encoding="utf-8")
     assert text.count("| Коли |") == 1 and "ЛР 5 (cmid 7) | Малик_ЛР5.docx | ✅ здано" in text and "ЛР 6" in text
+
+
+CARD_XLSX = """## титул
+
+2. НАКОПИЧУВАННЯ БАЛІВ З НАВЧАЛЬНОЇ ДИСЦИПЛІНИ
+Контрольні заходи | Навчальні тижні | Сесія | S
+1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17
+Кількість балів
+Поточний контроль | Експрес-опитування | 0
+Лабораторні завдання | 5 | 5 | 10 | 10 | 10 | 10 | 50
+Контрольна робота | 5 | 5 | 10
+Підсумковий контроль | Екзамен | 40 | 40
+ВСЬОГО балів на тиждень | 0 | 5 | 100
+"""
+
+
+def test_points_card_and_breakdown():
+    from pns_mcp.moodle import points
+    card = points.parse_card(CARD_XLSX)
+    assert [(a["kind"], a["total"]) for a in card] == [("lab", 50), ("control", 10), ("exam", 40)]
+    assert card[0]["items"] == [5, 5, 10, 10, 10, 10]
+    assert points.parse_card("НАКОПИЧУВАННЯ БАЛІВ\nНЗ 9\nНЗ 10\n") == []          # pdf-текст — не розбираємо
+    items = [{"name": "ЛР 1", "grade": 5.0, "range_raw": "0–5", "status": "graded"},
+             {"name": "ЛР 2", "grade": None, "range_raw": "0–10", "status": "submitted"},
+             {"name": "ЛР 3", "grade": None, "range_raw": "0–10", "status": "not_submitted", "url": "old"},
+             {"name": "ЛР 4", "grade": None, "range_raw": "0–10", "status": "not_submitted"},
+             {"name": "Папка для робіт перескладання", "grade": None, "range_raw": "0–40", "status": "not_submitted"},
+             {"name": "Загальна", "grade": 5.0, "range_raw": "0–100", "is_agg": True}]
+    r = points.build("Веб", items, 5.0, card, "екзамен", "01.11.2026", stale={"old"})
+    assert (r["current"], r["earned"]) == (5.0, 5.0) and r["not_submitted"] == ["ЛР 4"]
+    # не в журналі: лаби 50 − (5+10+10) = 25, контрольна 10, екзамен 40
+    assert r["can_still_get"] == 10 + 10 + 25 + 10 + 40 and "Не рахую 2" in r["summary"]
+    assert "74 (C) — бракує 69" in r["summary"]
+
+
+def test_naming_rule_from_condition():
+    from pns_mcp.moodle import naming
+    text = ("Завантажте архів папки recipe-page_Прізвище_ЛР4 із файлами. Personal Information — ім'я та "
+            "прізвище, місто.")
+    assert naming.patterns(text) == ["recipe-page_Прізвище_ЛР4"]                 # «прізвище» в реченні — не зразок
+    assert naming.check(["recipe-page_Malyk_ЛР4.zip"], text)["ok"]               # прізвище латиницею — ок
+    assert naming.check(["recipe page Малик ЛР4.zip"], text)["ok"]
+    assert naming.check(["lab4.zip"], text)["bad"] == ["lab4.zip"]
+    assert naming.check(["x.zip"], "Звіт здайте у форматі pdf") is None          # правила немає — мовчимо

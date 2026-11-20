@@ -57,6 +57,8 @@ from pns_mcp.moodle import sync as sync_mod
 from pns_mcp.moodle import text as text_mod
 from pns_mcp.moodle import todo as todo_mod
 from pns_mcp.moodle import day as day_mod
+from pns_mcp.moodle import points as points_mod
+from pns_mcp.moodle import naming as naming_mod
 from pns_mcp.moodle import semester as semester_mod
 from pns_mcp.moodle.ws import WS
 from pns_mcp import version as version_mod
@@ -92,7 +94,9 @@ INSTRUCTIONS = """\
 - «які в мене предмети», «де екзамен, а де залік», «скільки в мене балів» — my_semester;
 - «що здати», «чи є борги», «що горить» — todo (див. нижче);
 - «що в мене сьогодні», «мій день», «що до пари» — my_day;
-- «скільки балів за ЛР», «скільки треба до допуску/заліку», «що далі з предмета» — tech_card
+- «чому в мене стільки балів», «скільки ще можна набрати», «чого бракує до заліку» — points
+  (журнал ПНС + тех. карта, уже пораховано);
+- «скільки балів за ЛР», «що далі з предмета» — tech_card
   (розділ «Накопичування балів») разом із поточними балами з my_semester; порахуй, скільки
   ще можна набрати і чого не вистачає. Тех. карта — путівник і план по тижнях: викладачі
   часто зсувають терміни, тож дата з ПНС важливіша, а карта — для прогнозу й закономірностей
@@ -531,6 +535,63 @@ def course_check(subject: str = "", course_id: int = 0, account: str = "") -> di
     return _run(name, go)
 
 
+def _card_text(name: str, s: MoodleSession, course_id: int) -> tuple[dict | None, str | None]:
+    """(файл тех. карти, її текст) — з кешем: tech_card і points у розмові питають ту саму карту."""
+    found = semester_mod.find_card(_contents(name, s.username, course_id))
+    if not found:
+        return None, None
+
+    def fetch() -> str | None:
+        r = s.client.get(sync_mod._session_url(found["url"]), follow_redirects=True)
+        r.raise_for_status()
+        if "text/html" in r.headers.get("content-type", ""):
+            raise RuntimeError("ПНС віддав сторінку замість файлу тех. карти")
+        return text_mod.extract_bytes(Path(found["name"]).suffix, r.content)
+    return found, _cached(s.username, ("card", course_id), fetch)
+
+
+@tool(annotations=READ)
+def points(course_id: int, account: str = "") -> dict:
+    """«Чому в мене стільки балів?», «скільки ще можна набрати?», «чого не вистачає до заліку?».
+
+    Журнал оцінок ПНС (кожна робота з максимумом і статусом) плюс тех. карта (що буде ще:
+    контрольні, екзамен): що оцінено, що здано й чекає оцінки, що не здано і скільки дає, чого
+    ще немає в журналі, максимум до сесії і скільки бракує до 60/74/82/90. course_id — з
+    my_semester. summary — готовий текст, покажи як є."""
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        items = grades.get_course_grades(s, course_id)
+        total, _ = grades.course_total(items)
+        try:
+            _, text = _card_text(name, s, course_id)
+        except Exception:  # noqa: BLE001 — без карти: лише журнал, summary про це скаже
+            text = None
+        card = points_mod.parse_card(text or "")
+        courses = {c.id: sync_mod.course_dir_name(c.fullname) for c in _courses(s)}
+        control = as_of = ""
+        try:
+            cur = todo_mod.current_semester(_plan(s).get("semesters") or [], datetime.now(tz=_KYIV)) or {}
+            for c in cur.get("courses", []):
+                if semester_mod.match_course(c["name"], courses) == course_id:
+                    control = {"exam": "екзамен", "zalik": "залік"}.get(c.get("kind"), "")
+                    as_of = re.sub(r"^Станом на\s*", "", c.get("date") or "")
+        except Exception:  # noqa: BLE001 — кабінет лежить: без форми контролю
+            pass
+        try:   # url завдань минулих потоків — ті ж дати, що й для «без терміну» в todo
+            start = todo_mod.semester_start(datetime.now(tz=_KYIV)).timestamp()
+            stale = {f"{BASE_URL}/mod/assign/view.php?id={a['cmid']}"
+                     for c in _ws(name).call("mod_assign_get_assignments", courseids=[course_id])["courses"]
+                     for a in c["assignments"]
+                     if (a.get("timemodified") or 0) < start - 365 * 86400
+                     and (a.get("allowsubmissionsfromdate") or 0) < start and (a.get("duedate") or 0) < start}
+        except Exception:  # noqa: BLE001
+            stale = set()
+        return points_mod.build(courses.get(course_id, f"Курс {course_id}"), _plain(items), total, card,
+                                control, as_of, stale)
+    return _run(name, go)
+
+
 @tool(annotations=READ)
 def tech_card(course_id: int, max_chars: int = 15000, account: str = "") -> dict:
     """Технологічна карта курсу — путівник по предмету: форма контролю, бали за кожну роботу
@@ -541,15 +602,10 @@ def tech_card(course_id: int, max_chars: int = 15000, account: str = "") -> dict
     name = _single(account)
 
     def go(s: MoodleSession) -> dict:
-        found = semester_mod.find_card(_contents(name, s.username, course_id))
+        found, text = _card_text(name, s, course_id)
         if not found:
             return {"found": False, "note": "Файлу тех. карти в курсі немає. Розподіл балів часто є в "
                                             "силабусі чи робочій програмі (розділ «Загальне»), інакше — у викладача."}
-        r = s.client.get(sync_mod._session_url(found["url"]), follow_redirects=True)
-        r.raise_for_status()
-        if "text/html" in r.headers.get("content-type", ""):
-            raise RuntimeError("ПНС віддав сторінку замість файлу тех. карти")
-        text = text_mod.extract_bytes(Path(found["name"]).suffix, r.content)
         if text is None:
             return {"found": True, "file": found["name"], "text": None,
                     "note": "Формат не читається (старий .xls/.doc). Скачай: download_files з цим посиланням.",
@@ -900,6 +956,26 @@ def submission_status(cmid: int, account: str = "") -> Any:
 
 
 
+def _task_text(s: MoodleSession, cmid: int, intro: str) -> str:
+    """Текст умови завдання: вступ + прикріплені файли (pdf/docx/txt, до 5 МБ) — там зазвичай
+    і правило назви файлу. Не вдалось — що є."""
+    from pns_mcp.moodle.assign_page import parse_assign_intro
+    texts = [intro or ""]
+    try:
+        page = s.client.get("/mod/assign/view.php", params={"id": cmid})
+        parsed = parse_assign_intro(page.text)
+        for f in (parsed[1] if parsed else [])[:4]:
+            ext = Path(f["name"]).suffix.lower()
+            if ext not in (".pdf", ".docx", ".txt", ".md", ".pptx"):
+                continue
+            r = s.client.get(sync_mod._session_url(f["url"]), follow_redirects=True)
+            if r.status_code == 200 and len(r.content) < 5 * 2**20:
+                texts.append(text_mod.extract_bytes(ext, r.content) or "")
+    except Exception:  # noqa: BLE001 — перевірка назви — порада, не причина зупиняти здачу
+        pass
+    return "\n".join(texts)
+
+
 def submit_allowed() -> bool:
     """Здача вимкнена, поки людина сама не ввімкне PNS_ALLOW_SUBMIT (у .env, майстрі чи
     налаштуваннях розширення). Перевірка (confirm=False) працює завжди."""
@@ -935,6 +1011,9 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
     Здача вимкнена за замовчуванням (PNS_ALLOW_SUBMIT): тоді працює лише перевірка, а next
     пояснює, як увімкнути. Кожна справжня здача пишеться в «Журнал здач.md» у теці курсів.
 
+    Перевірка ще й шукає в умові (вступ і прикріплені pdf/docx) правило назви файлу
+    («recipe-page_Прізвище_ЛР4») і кладе в warnings, якщо файл названо інакше.
+
     ПОРЯДОК ОБОВ'ЯЗКОВИЙ:
       1. confirm=False — лише ПЕРЕВІРКА (завдання, термін, що здано, ліміти, problems); ПНС не змінюється.
       2. Покажи підсумок (завдання, файли, що буде замінено) і отримай явне «так» користувача.
@@ -968,8 +1047,19 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
                        "accepted_types": form.accepted_types or "будь-які"},
             "needs_finalize": before["needs_finalize"],
             "problems": problems,
+            "warnings": [],
         }
+        naming = naming_mod.check([f["name"] for f in local], _task_text(s, cmid, before.get("rules", "")))
+        if naming:
+            plan["naming"] = naming
+            if not naming["ok"]:
+                plan["warnings"].append(
+                    "Назва файлу, схоже, не за правилом з умови: очікується як «"
+                    + "» або «".join(naming["expected"]) + "», а є «" + "», «".join(naming["bad"])
+                    + "». Перейменуй (прізвище можна латиницею), якщо правило справді про цей файл.")
         if not confirm:
+            if plan["warnings"] and not problems:
+                plan["next_note"] = "Спершу покажи людині warnings — це не блокує здачу, але через це роботи повертають."
             plan["next"] = (SUBMIT_OFF if not submit_allowed() else
                             "Це лише перевірка. Покажи її користувачу і повтори з confirm=True "
                             "тільки після його явного підтвердження." if not problems
@@ -1060,6 +1150,13 @@ def p_lab(subject: str, work: str = "") -> str:
 4. Склади план роботи й почни її в <робота>/моє/. Кроки, які можу зробити лише я (запустити
    програму, зняти скриншоти), перелічи окремо.
 Не здавай нічого без мого «так»."""
+
+
+@mcp.prompt(name="my_points", title="🧮 Мої бали")
+def p_points(subject: str) -> str:
+    """Скільки балів є, звідки, скільки ще можна набрати."""
+    return (f"Предмет «{subject}». Знайди course_id через my_semester, виклич points(course_id) і "
+            "покажи summary як є. Потім одним-двома реченнями: що здати першим, щоб набрати найбільше.")
 
 
 @mcp.prompt(name="exam_prep", title="🎯 До заліку чи екзамену")
