@@ -54,6 +54,7 @@ def manifest(version: str, description: str) -> dict:
                     "PNS_PASSWORD": "${user_config.pns_password}",
                     "PNS_COURSES_DIR": "${user_config.courses_dir}",
                     "PNS_ALLOW_SUBMIT": "${user_config.allow_submit}",
+                    "PNS_ALLOW_QUIZ": "${user_config.allow_quiz}",
                 },
             },
         },
@@ -66,6 +67,10 @@ def manifest(version: str, description: str) -> dict:
                              "default": False,
                              "description": "Агент зможе здавати роботи в ПНС — кожну лише після твого «так». "
                                             "Вимкнено: він тільки перевіряє роботу й дає посилання."},
+            "allow_quiz": {"type": "boolean", "title": "Дозволити проходити тести", "required": False,
+                           "default": False,
+                           "description": "Агент зможе починати й відправляти тести в ПНС — лише після "
+                                          "твого «так». Вимкнено: він тільки показує інформацію про тест."},
             "courses_dir": {"type": "directory", "title": "Тека для курсів", "required": False,
                             "default": "${HOME}/ПНС",
                             "description": "Куди вивантажувати курси для лаб (sync_course)."},
