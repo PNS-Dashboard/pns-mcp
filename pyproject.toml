@@ -1,6 +1,6 @@
 [project]
 name = "pns-mcp"
-version = "0.3.1"
+version = "0.4.0"
 description = "MCP-сервер для ПНС ХНЕУ (pns.hneu.edu.ua): курси, дедлайни, оцінки, відвідуваність"
 readme = "README.md"
 requires-python = ">=3.11"
