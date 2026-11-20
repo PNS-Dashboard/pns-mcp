@@ -269,9 +269,16 @@ def test_finish_needs_user_confirmation(monkeypatch):
     data = {"questions": {"k": {"number": "3", "answer": ["два"], "confidence": 0.5, "source": ""}}}
     _offline_server(monkeypatch, data)
     preview = server.quiz_finish(1936608)
-    assert preview["auto_submit"] is False and "відправляй" in preview["next"]
+    assert "auto_submit" not in preview and "відправляй" in preview["next"]
     assert preview["doubts"][0]["number"] == "3"                 # сумнів із припущенням — людині
     assert preview["unanswered"] == ["2"]
+    with pytest.raises(PermissionError, match="не дозволяла"):
+        server.quiz_finish(1936608, confirm=True)
+
+
+def test_old_auto_submit_archive_does_not_skip_review(monkeypatch):
+    """Архіви старих спроб могли мати auto_submit=True — відправки без перегляду це не вмикає."""
+    _offline_server(monkeypatch, {"auto_submit": True, "questions": {}})
     with pytest.raises(PermissionError, match="не дозволяла"):
         server.quiz_finish(1936608, confirm=True)
 
