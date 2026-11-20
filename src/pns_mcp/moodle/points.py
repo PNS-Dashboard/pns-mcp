@@ -38,9 +38,16 @@ def parse_card(text: str) -> list[dict]:
     # лише таблиця xlsx (клітинки через « | »): текст pdf рве рядки, і розбір дає сміття
     if start is None or not any(" | " in ln for ln in lines[start + 1:start + 6]):
         return []
-    acts, pending_name = [], ""
+    acts, pending_name, pending_nums = [], "", []
+
+    def add(name: str, nums: list[float]) -> None:
+        acts.append({"name": name, "kind": kind_of(name), "total": nums[-1],
+                     "items": nums[:-1] if len(nums) > 1 else [nums[-1]]})
+
     for ln in lines[start + 1:]:
         if (re.match(r"^\s*(всього|накопичення)", ln, re.I) and acts) or ln.startswith("## "):
+            break
+        if sum(a["total"] for a in acts) >= 100:    # далі лише підсумкові рядки, часто без підпису
             break
         if " | " not in ln and not acts and not pending_name:
             pending_name = ln.strip()
@@ -49,13 +56,21 @@ def parse_card(text: str) -> list[dict]:
         names = [c for c in cells if not _NUM.match(c) and not _CATEGORY.match(c)]
         nums = [float(c.replace(",", ".")) for c in cells if _NUM.match(c)]
         if not nums:
-            pending_name = " ".join(names) or pending_name   # «Екзамен» буває рядком нижче за бали
+            if names and pending_nums:              # «Підсумковий контроль | 40», а «Екзамен» рядком нижче
+                add(" ".join(names), pending_nums)
+                pending_nums = []
+            else:
+                pending_name = " ".join(names) or pending_name   # «Екзамен» буває рядком вище за бали
             continue
         name = " ".join(names) or pending_name
-        if not name or _SKIP_ROW.match(name) or nums[-1] <= 0 or nums[-1] > 100:
+        if nums[-1] <= 0 or nums[-1] > 100:
             continue
-        acts.append({"name": name, "kind": kind_of(name), "total": nums[-1],
-                     "items": nums[:-1] if len(nums) > 1 else [nums[-1]]})
+        if not name:
+            pending_nums = nums if _CATEGORY.match(cells[0]) else []
+            continue
+        if _SKIP_ROW.match(name):
+            continue
+        add(name, nums)
         pending_name = ""
     return acts
 
