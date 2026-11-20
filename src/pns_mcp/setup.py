@@ -128,6 +128,17 @@ def step_submit() -> None:
         else "✅ Здачу вимкнено: агент лише перевірятиме роботу й дасть посилання, а здаєш ти сам.")
 
 
+def step_quiz() -> None:
+    """Тести — лише якщо людина сама цього хоче: старт забирає спробу, а відправку не скасувати."""
+    on = read_env().get("PNS_ALLOW_QUIZ", "").strip().lower() in ("1", "true", "yes", "так")
+    say("\nАгент уміє проходити тести в ПНС (починає й відправляє лише після твого «так»). "
+        "За замовчуванням це вимкнено.")
+    want = ask_yes("Залишити тести ввімкненими?") if on else ask_no("Увімкнути проходження тестів?")
+    set_env({"PNS_ALLOW_QUIZ": "1" if want else "0"})
+    say("✅ Тести ввімкнено. Кожен старт і завершення пишуться в ~/ПНС/Журнал здач.md." if want
+        else "✅ Тести вимкнено: агент лише покаже інформацію про тест і дасть посилання.")
+
+
 def ask_no(question: str) -> bool:
     return input(f"{question} [т/Н] ").strip().lower() in ("т", "так", "y", "yes", "д", "да")
 
@@ -276,6 +287,7 @@ def main() -> None:
             sys.exit(1)
         step_extra_accounts()
         step_submit()
+        step_quiz()
         step_connect()
     except (KeyboardInterrupt, EOFError):
         say("\nПерервано. Запусти ще раз, коли будеш готовий.")

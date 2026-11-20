@@ -9,6 +9,7 @@
     PNS_MAX_DOWNLOAD_MB                          ліміт розміру одного файлу (500)
     PNS_COURSES_DIR                              куди sync_course вивантажує курси (~/ПНС)
     PNS_ALLOW_SUBMIT                             1 — дозволити здачу робіт (за замовчуванням вимкнено)
+    PNS_ALLOW_QUIZ                               1 — дозволити проходити тести (за замовчуванням вимкнено)
     PNS_BASE_URL                                 за замовчуванням https://pns.hneu.edu.ua
 
 Кожен інструмент приймає account: "" — акаунт за замовчуванням, "anna" — один акаунт,
@@ -47,6 +48,8 @@ from pns_mcp.moodle import client as ajax
 from pns_mcp.moodle import files as files_mod
 from pns_mcp.moodle import grades
 from pns_mcp.moodle import overview as overview_mod
+from pns_mcp.moodle import quiz as quiz_mod
+from pns_mcp.moodle import quiz_store
 from pns_mcp.moodle import search as search_mod
 from pns_mcp.moodle import submission as sub
 from pns_mcp.moodle.assign_page import parse_assign_intro
@@ -122,6 +125,15 @@ INSTRUCTIONS = """\
 людини: покажи як є (групи, курс жирним, коли здати), потім одним-двома реченнями — з чого
 почати (спершу борги, які ще приймають, потім найближчий термін). Не переказуй сирий JSON
 і не називай id. Якщо людина хоче деталей по роботі — sync_course або submission_status.
+
+Пройти тест («пройди тест 8»): деталі — скіл pns-quiz. Коротко: quiz_start(cmid) без confirm
+(спроби, час, warnings, blocked) і ДО старту прочитай матеріали теми. Спитай одним питанням:
+режим (інструменти чи кліки в браузері), старт, і чи можна відправити без перевірки. Перше питання —
+окремо, людина перевіряє, потім перевірка «назад» (quiz_probe_back) з другої сторінки. Під час спроби
+з тесту не виходити й нікуди не переходити; одна спроба — один режим. Кожна відповідь — з
+confidence і source; сумніви з припущенням показуй людині. Без дозволу наперед — таблиця відповідей
+і «відправляй» від людини (user_confirmed=True). Після — оцінка й архів (quiz_history). Якщо тести
+вимкнено (quiz_enabled: false), не обходь це браузером: скажи, як увімкнути.
 
 Особливості ПНС:
 - час київський; «18.11, 05:00» — це ніч з 17-го на 18-те;
@@ -1096,6 +1108,462 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
     return _run(name, go)
 
 
+# ── тести (mod/quiz) ──────────────────────────────────────────────────────────
+# Два режими: «api» — відповіді вносять інструменти нижче; «browser» — агент клікає в панелі
+# браузера, а сервер саму спробу НЕ відкриває (тест може блокувати паралельні з'єднання),
+# лише веде архів через quiz_record. Одна спроба — один режим і одна сесія.
+
+def quiz_allowed() -> bool:
+    """Тести вимкнені, поки людина сама не ввімкне PNS_ALLOW_QUIZ: старт спроби запускає
+    таймер і забирає спробу, а завершення не скасувати."""
+    return (os.environ.get("PNS_ALLOW_QUIZ") or "").strip().lower() in ("1", "true", "yes", "так")
+
+
+QUIZ_OFF = ("Проходження тестів вимкнено, і так задумано: агент не починає тест і не відповідає, поки "
+            "ти сам цього не ввімкнеш. Увімкнути: у .env рядок PNS_ALLOW_QUIZ=1 (або майстер "
+            "uv run pns-mcp-setup; у розширенні Claude Desktop — галочка «Дозволити проходити тести»), "
+            "потім перезапусти Claude. Або пройди тест сам у ПНС за посиланням.")
+
+NEED_CONFIRM = ("Людина не дозволяла відправку наперед. Покажи їй таблицю: питання · відповідь · джерело · "
+                "сумнів (quiz_finish без confirm дає doubts) і повтори з confirm=True, user_confirmed=True "
+                "лише після її «відправляй».")
+
+_browser_attempts: set[int] = set()     # спроби в режимі браузера: сервер їх не відкриває
+
+
+def _left(seconds: int | None) -> dict:
+    if seconds is None:
+        return {"time_left": "без обмеження в часі"}
+    seconds = max(0, seconds)
+    ends = datetime.now(tz=_KYIV).timestamp() + seconds
+    return {"time_left": f"{seconds // 60} хв {seconds % 60:02d} с", "time_left_s": seconds,
+            "ends_at": datetime.fromtimestamp(ends, tz=_KYIV).strftime("%H:%M:%S")}
+
+
+def _quiz_settings(name: str, s: MoodleSession, cmid: int, fresh: bool = False) -> dict:
+    fetch = lambda: quiz_mod.settings(_ws(name), cmid)          # noqa: E731
+    return fetch() if fresh else _cached(s.username, ("quiz", cmid), fetch)
+
+
+def _quiz_store(name: str, st: dict) -> quiz_store.Store:
+    root = COURSES_DIR if name == _default_name() else COURSES_DIR / _account_dir(name)
+    return quiz_store.Store(root, sync_mod.course_dir_name(st["course_name"] or "Курс"), st["name"])
+
+
+def _guard_api(attempt: int) -> None:
+    if attempt in _browser_attempts:
+        raise RuntimeError("Ця спроба йде в режимі браузера: сервер її не відкриває (одна спроба — одна "
+                           "сесія). Продовжуй кліками в панелі, архів — quiz_record.")
+
+
+def _quiz_state(name: str, s: MoodleSession, attempt: int, cmid: int = 0, with_images: bool = True) -> dict:
+    """Питання спроби для агента + картинки на диску + знімок в архів."""
+    pages = quiz_mod.all_pages(s.client, attempt, cmid)
+    cmid = pages[0].cmid or cmid
+    total = pages[0].pages
+    dest = DOWNLOAD_DIR / "Тести" / str(attempt)
+    questions, errors, snapshot = [], [], {}
+    for p in pages:
+        for q in p.questions:
+            v = quiz_mod.question_view(q)
+            if with_images:
+                for img in v.get("images", []) + [i for r in v.get("rows", []) for i in r.get("images", [])]:
+                    try:
+                        res = files_mod.save_file(s.client, img["url"], dest, BASE_URL,
+                                                  f"{q.number}-{img['name']}", overwrite=True)
+                        img["path"] = res["path"]
+                    except (files_mod.FileError, httpx.HTTPError, OSError) as e:
+                        errors.append(f"{q.number}: {img['name']}: {e}")
+            questions.append(v)
+            if q.controls:
+                rec = quiz_store.record(v)
+                saved = quiz_mod.saved_labels(q)
+                if saved:
+                    rec["answer"] = saved
+                snapshot[quiz_store.view_key(v)] = rec
+    out = {
+        "attempt": attempt,
+        "cmid": cmid,
+        **_left(pages[-1].time_left),
+        "pages_total": total,
+        "pages_loaded": len(pages),
+        "sequential": len(pages) < total,
+        "questions": questions,
+        "unanswered": [q["number"] for q in questions
+                       if not q["answer_format"].startswith("без") and "saved" not in q],
+    }
+    try:
+        st = _quiz_settings(name, s, cmid)
+        store = _quiz_store(name, st)
+        store.save(attempt, questions=snapshot)
+        out["archive"] = str(store.dir)
+    except Exception as e:  # noqa: BLE001 — архів — зручність, тест він не зупиняє
+        out["archive_error"] = str(e)[:200]
+    if errors:
+        out["image_errors"] = errors
+    if out["sequential"]:
+        out["note"] = ("Навігація послідовна: видно лише поточну сторінку. Відповідай на неї через "
+                       "quiz_answer — він збереже й відкриє наступну. Назад повернутись не можна.")
+    return out
+
+
+def _doubts(data: dict) -> list[dict]:
+    out = []
+    for q in sorted(data.get("questions", {}).values(), key=lambda q: int(q["number"]) if str(q.get("number", "")).isdigit() else 999):
+        if quiz_store.is_doubt(q):
+            out.append({"number": q.get("number"), "answer": q.get("answer"),
+                        "confidence": q.get("confidence"), "source": q.get("source") or "—",
+                        "alternatives": q.get("alternatives") or [], "why": q.get("why") or ""})
+    return out
+
+
+def _collect_result(name: str, s: MoodleSession, cmid: int, attempt: int) -> dict:
+    """Оцінка завершеної спроби: огляд → мобільний API → різниця журналу оцінок. → result."""
+    st = _quiz_settings(name, s, cmid, fresh=True)
+    store = _quiz_store(name, st)
+    data = store.load(attempt)
+    res: dict[str, Any] = {}
+    rev = quiz_mod.review(s.client, attempt, cmid)
+    if rev:
+        per_q = {}
+        for r in rev:
+            per_q[quiz_store.key_for(r["text"], r["rows"], r["options"])] = {
+                "state": r["state"], "mark": r["mark"], "max": r["max"], "number": r["number"]}
+        res["per_question"] = per_q
+        marks = [r["mark"] for r in rev if r["mark"] is not None]
+        if marks:
+            res.update(sumgrades=sum(marks), source="огляд спроби в ПНС")
+    att = next((a for a in st["attempts"] if a["attempt"] == attempt), None)
+    if att and att.get("sumgrades") is not None and "sumgrades" not in res:
+        res.update(sumgrades=att["sumgrades"], source="ПНС (мобільний API)")
+    if res.get("sumgrades") is not None and st.get("sumgrades"):
+        res["max"] = st["sumgrades"]
+        res["grade"] = round(res["sumgrades"] / st["sumgrades"] * (st.get("grade") or st["sumgrades"]), 2)
+        res["grade_max"] = st.get("grade") or st["sumgrades"]
+        res["display"] = f"{res['grade']:g}/{res['grade_max']:g} ({res['sumgrades']:g} з {res['max']:g} балів)"
+    else:
+        try:
+            after = quiz_store.grade_row(grades.get_course_grades(s, st["course_id"], with_status=False), st["name"])
+        except Exception:  # noqa: BLE001
+            after = None
+        diff = quiz_store.grade_diff(data.get("grades_before"), after)
+        if diff:
+            res.update(grade=diff["grade"], display=f"{diff['raw']} (було {diff['before']})",
+                       source="різниця журналу оцінок до/після")
+        else:
+            res.update(display="ПНС поки не показує", source="—",
+                       note="Оцінку приховано (часто до закриття тесту). quiz_history дотягне її пізніше.")
+    store.save(attempt, result=res, cmid=cmid, quiz=st["name"], course=st["course_name"])
+    store.rebuild()
+    return res
+
+
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+def quiz_start(cmid: int, confirm: bool = False, auto_submit: bool = False, password: str = "",
+               with_images: bool = True, account: str = "") -> dict:
+    """Тест ПНС (mod/quiz): інформація або старт спроби в режимі «api».
+
+    ПОРЯДОК ОБОВ'ЯЗКОВИЙ:
+      1. confirm=False — лише ІНФОРМАЦІЯ: спроби, час, warnings (навігація без повернення назад, що буде,
+         коли час вийде, блокування паралельних з'єднань), blocked, що відомо з минулих спроб.
+         Заодно знімок журналу оцінок — щоб потім знайти оцінку, якщо ПНС її не покаже.
+      2. ДО старту прочитай матеріали теми: під час спроби з тесту НЕ виходити й нікуди не переходити.
+      3. confirm=True лише після явного «так» на цей тест. auto_submit=True — лише якщо людина
+         заздалегідь дозволила відправити без перевірки; інакше перед відправкою вона перевіряє відповіді.
+    Режим браузера: тут лише confirm=False, старт — кліком у панелі, архів — quiz_record.
+    → attempt, час, питання з варіантами, answer_format, картинки (images[].path), known_from_past.
+    cmid — id модуля тесту з course_contents. password — якщо тест під паролем. account — рівно один акаунт."""
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        info = quiz_mod.view(s.client, cmid)
+        info.pop("start", None)
+        info.pop("preflight", None)
+        info["url"] = f"{BASE_URL}/mod/quiz/view.php?id={cmid}"
+        st, store = None, None
+        try:
+            st = _quiz_settings(name, s, cmid, fresh=not confirm)
+            store = _quiz_store(name, st)
+        except Exception as e:  # noqa: BLE001 — без WS тест усе одно можна пройти
+            info["settings_error"] = str(e)[:200]
+        reason = quiz_mod.blocked(st) if st else ""
+        if not confirm:
+            info["quiz_enabled"] = quiz_allowed()
+            if st:
+                info["warnings"] = quiz_mod.warnings(st)
+                info["can_go_back"] = st["navmethod"] != "sequential"
+                info["overdue"] = st["overduehandling"]
+                info["grademethod"] = quiz_mod.GRADEMETHOD.get(st["grademethod"], "")
+            if reason:
+                info["blocked"] = reason
+            if store:
+                past = store.attempts()
+                if past:
+                    info["archive"] = {"dir": str(store.dir), "attempts": len(past),
+                                       "proven_answers": sum(1 for b in store.rebuild().values() if b.get("correct"))}
+                try:
+                    row = quiz_store.grade_row(grades.get_course_grades(s, st["course_id"], with_status=False), st["name"])
+                    store.save_pending({"grade_row": row})
+                except Exception:  # noqa: BLE001 — журнал недоступний: оцінку візьмемо з ПНС
+                    pass
+            info["next"] = (QUIZ_OFF if not quiz_allowed() else reason or (
+                "Це лише інформація. Підготуй матеріали теми, покажи людині warnings, спитай про старт і "
+                "про авто-відправку, потім confirm=True." if info["can_start"] or info["can_continue"] else
+                "Почати тест зараз не можна — див. messages."))
+            return info
+        if not quiz_allowed():
+            raise PermissionError(QUIZ_OFF)
+        if reason:
+            raise RuntimeError(reason)
+        attempt = quiz_mod.start(s.client, cmid, password)
+        _journal({"assignment": f"тест «{info['name']}»", "cmid": cmid, "files": [f"спроба {attempt}"],
+                  "result": "▶️ продовжено" if info["can_continue"] else "▶️ розпочато"})
+        if store:
+            prev = store.load(attempt)
+            store.save(attempt, cmid=cmid, quiz=st["name"], course=st["course_name"], mode="api",
+                       started_at=prev.get("started_at") or datetime.now(tz=_KYIV).isoformat(timespec="seconds"),
+                       auto_submit=auto_submit or prev.get("auto_submit", False),
+                       grades_before=prev.get("grades_before") or store.pending().get("grade_row"),
+                       settings={k: st[k] for k in ("navmethod", "overduehandling", "grademethod",
+                                                    "timelimit", "attempts_allowed", "rules")})
+        state = _quiz_state(name, s, attempt, cmid, with_images)
+        out = {"quiz": info["name"], "auto_submit": auto_submit, **state}
+        if store:
+            bank = quiz_store.build_bank([a for a in store.attempts() if a["attempt"] != attempt])
+            tips = quiz_store.plan_answers(bank, state["questions"], st.get("grademethod"))
+            if tips:
+                out["known_from_past"] = tips
+        if st and st["navmethod"] == "sequential":
+            out["warning"] = "Назад повернутись не можна: кожну сторінку людина перевіряє до переходу далі."
+        out["next"] = ("Відповідай на ПЕРШЕ питання (quiz_answer з одним номером), покажи його людині; потім "
+                       "quiz_probe_back з другої сторінки, далі решта одним викликом і quiz_finish.")
+        return out
+    return _run(name, go)
+
+
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+def quiz_attempt(attempt: int, with_images: bool = False, account: str = "") -> dict:
+    """Поточний стан спроби (режим «api»): питання, що збережено (saved), що без відповіді (unanswered),
+    скільки лишилось часу; знімок в архів. ПНС не змінює. with_images=True — ще раз скачати картинки."""
+    _guard_api(attempt)
+    name = _single(account)
+    return _run(name, lambda s: _quiz_state(name, s, attempt, 0, with_images))
+
+
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+def quiz_answer(attempt: int, answers: dict[str, Any], account: str = "") -> dict:
+    """Зберегти відповіді в спробі (режим «api»; до відправки їх можна міняти).
+
+    answers — {номер питання: відповідь}. Відповідь — значення або об'єкт із метаданими:
+      {"1": "c", "2": {"answer": "acd", "confidence": 0.6, "source": "Лекція 2, слайд 14",
+                       "alternatives": ["ac"], "why": "у лекції лише a і c, d — з загальних знань"}}
+      - одна відповідь — літера; кілька — «acd» чи список; можна й текст варіанта;
+      - відповідність / пропуски — список текстів із choices у порядку rows; текст/число — рядок.
+    confidence < 0.8 або без source — сумнів: потрапить у doubts і звіт людині.
+    Спершу перевіряє ВСІ відповіді й нічого не зберігає, якщо хоч одна не підходить. Інших не зачіпає."""
+    if not answers:
+        raise ValueError("answers порожній — передай {номер питання: відповідь}")
+    _guard_api(attempt)
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        if not quiz_allowed():
+            raise PermissionError(QUIZ_OFF)
+        pages = quiz_mod.all_pages(s.client, attempt)
+        by_number = {q.number: (p, q) for p in pages for q in p.questions}
+        planned: dict[int, dict[int, dict[str, str]]] = {}
+        archive: dict[str, dict] = {}
+        problems = []
+        for num, raw in answers.items():
+            hit = by_number.get(str(num).strip())
+            if hit is None:
+                problems.append(f"Питання {num}: немає на відкритих сторінках (є: {', '.join(by_number)})")
+                continue
+            p, q = hit
+            value, meta = quiz_store.split_meta(raw)
+            try:
+                planned.setdefault(p.page, {})[q.slot] = quiz_mod.fields_for(q, value)
+                v = quiz_mod.question_view(q)
+                archive[quiz_store.view_key(v)] = {**quiz_store.record(v), **meta,
+                                                   "answer": quiz_mod.describe_answer(q, value)}
+            except quiz_mod.QuizError as e:
+                problems.append(str(e))
+        if problems:
+            raise RuntimeError("Нічого не збережено: " + " | ".join(problems))
+        sequential = len(pages) < pages[0].pages
+        for p in pages:
+            if p.page in planned:
+                last = p.page == pages[-1].page
+                quiz_mod.save_page(s.client, p, planned[p.page],
+                                   nextpage=p.page + 1 if sequential and last and p.page + 1 < p.pages else None)
+        cmid = pages[0].cmid
+        try:
+            _quiz_store(name, _quiz_settings(name, s, cmid)).save(attempt, questions=archive)
+        except Exception:  # noqa: BLE001 — архів не зупиняє тест
+            pass
+        state = _quiz_state(name, s, attempt, cmid, with_images=sequential)
+        saved = {q["number"]: q.get("saved") for q in state["questions"]}
+        doubts = [{"number": rec["number"], "answer": rec["answer"], "confidence": rec.get("confidence"),
+                   "source": rec.get("source") or "—"} for rec in archive.values() if quiz_store.is_doubt(rec)]
+        return {
+            "saved": {str(n): saved.get(str(n)) for n in answers},
+            "not_saved": [str(n) for n in answers if saved.get(str(n).strip()) in (None, "", [])],
+            "doubts": doubts,
+            **{k: state[k] for k in ("time_left", "time_left_s", "ends_at", "unanswered", "sequential") if k in state},
+            **({"questions": state["questions"]} if sequential else {}),
+            "next": ("Наступна сторінка — у questions. Назад повернутись не можна." if sequential and state["unanswered"]
+                     else "Усе збережено. Далі quiz_finish(confirm=False) — підсумок і сумніви."
+                     if not state["unanswered"] else f"Ще без відповіді: {', '.join(state['unanswered'])}."),
+        }
+    return _run(name, go)
+
+
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+def quiz_probe_back(attempt: int, page: int = 1, account: str = "") -> dict:
+    """Чи пускає тест на попередні питання (режим «api»). Відкриває сторінку page, потім page-1 —
+    лише всередині спроби, зі спроби не виходить. Роби з другої сторінки, після перевірки людиною
+    першого питання. Результат пишеться в архів (наступного разу перевірка не потрібна)."""
+    _guard_api(attempt)
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        first = quiz_mod.get_page(s.client, attempt, 0, page)
+        can = quiz_mod.probe_back(s.client, attempt, first.cmid, page)
+        try:
+            _quiz_store(name, _quiz_settings(name, s, first.cmid)).save(attempt, can_go_back=can)
+        except Exception:  # noqa: BLE001
+            pass
+        return {"can_go_back": can,
+                "next": ("Назад можна: решту відповідей зберігай одним quiz_answer, людина перевірить усе разом."
+                         if can else "Назад НЕ можна: кожну наступну сторінку людина перевіряє ДО переходу далі.")}
+    return _run(name, go)
+
+
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+def quiz_record(cmid: int, attempt: int, questions: list[dict], answers: dict[str, Any],
+                auto_submit: bool = False, can_go_back: bool | None = None, account: str = "") -> dict:
+    """Архів спроби в режимі «browser»: агент передає те, що прочитав і обрав у панелі браузера.
+    Саму спробу сервер НЕ відкриває (одна спроба — одна сесія). Пиши після кожної сторінки.
+
+    questions — [{"number": "1", "text": "...", "options": ["варіант", ...], "rows": [...]?, "type": "..."}];
+    answers — {номер: текст варіанта / список текстів / {"answer": ..., "confidence", "source", "alternatives", "why"}}.
+    attempt — з адреси сторінки (attempt.php?attempt=N). → сумніви (doubts) і тека архіву."""
+    name = _single(account)
+    _browser_attempts.add(attempt)
+
+    def go(s: MoodleSession) -> dict:
+        st = _quiz_settings(name, s, cmid)
+        store = _quiz_store(name, st)
+        prev = store.load(attempt)
+        by_num = {str(q.get("number")): q for q in questions}
+        recs = {}
+        for num, raw in answers.items():
+            q = by_num.get(str(num))
+            if q is None:
+                continue
+            value, meta = quiz_store.split_meta(raw)
+            labels = [str(v) for v in value] if isinstance(value, (list, tuple)) else [str(value)]
+            rec = {"number": str(num), "type": q.get("type", ""), "text": q.get("text", ""),
+                   "options": list(q.get("options") or []), **({"rows": q["rows"]} if q.get("rows") else {}),
+                   "answer": labels, **meta}
+            recs[quiz_store.key_for(rec["text"], rec.get("rows") or [], rec["options"])] = rec
+        data = store.save(attempt, cmid=cmid, quiz=st["name"], course=st["course_name"], mode="browser",
+                          started_at=prev.get("started_at") or datetime.now(tz=_KYIV).isoformat(timespec="seconds"),
+                          auto_submit=auto_submit or prev.get("auto_submit", False),
+                          grades_before=prev.get("grades_before") or store.pending().get("grade_row"),
+                          questions=recs, **({"can_go_back": can_go_back} if can_go_back is not None else {}))
+        return {"archive": str(store.dir), "recorded": len(recs), "doubts": _doubts(data),
+                "next": "Після відправки кліком у панелі — quiz_history(cmid), щоб забрати оцінку."}
+    return _run(name, go)
+
+
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+def quiz_finish(attempt: int, confirm: bool = False, user_confirmed: bool = False, account: str = "") -> dict:
+    """Завершити спробу (режим «api», «Відправити все та завершити»).
+
+    confirm=False — підсумок: стан питань, що без відповіді, скільки часу, doubts (сумніви з
+    припущеннями), чи дозволена авто-відправка. ПНС не змінюється.
+    confirm=True — відправити (НЕЗВОРОТНО). Якщо на старті не було auto_submit=True, потрібен ще
+    user_confirmed=True — лише після того, як людина переглянула відповіді й сказала «відправляй».
+    Після відправки: оцінка з огляду, мобільного API або з різниці журналу оцінок; усе — в архів."""
+    _guard_api(attempt)
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        page = quiz_mod.get_page(s.client, attempt, 0, 0)
+        summ = quiz_mod.summary(s.client, attempt, page.cmid)
+        empty = [r["number"] for r in summ["questions"]
+                 if any(w in r["status"].lower() for w in ("ще не було", "не було відповіді", "not yet", "немає відповіді"))]
+        data: dict = {}
+        try:
+            data = _quiz_store(name, _quiz_settings(name, s, page.cmid)).load(attempt)
+        except Exception:  # noqa: BLE001
+            pass
+        auto = bool(data.get("auto_submit"))
+        if not confirm:
+            return {"questions": summ["questions"], "unanswered": empty, **_left(summ["time_left"]),
+                    "doubts": _doubts(data), "auto_submit": auto, "quiz_enabled": quiz_allowed(),
+                    "next": QUIZ_OFF if not quiz_allowed() else
+                    ("Авто-відправку дозволено — можна confirm=True." if auto else NEED_CONFIRM)
+                    + (f" Увага: без відповіді {', '.join(empty)}." if empty else "")}
+        if not quiz_allowed():
+            raise PermissionError(QUIZ_OFF)
+        if not auto and not user_confirmed:
+            raise PermissionError(NEED_CONFIRM)
+        try:
+            quiz_mod.finish(s.client, attempt, page.cmid)
+        except Exception as e:
+            _journal({"assignment": "тест", "cmid": page.cmid, "files": [f"спроба {attempt}"],
+                      "result": f"❌ помилка: {str(e)[:80]}"})
+            raise
+        _forget(s.username)
+        result = _collect_result(name, s, page.cmid, attempt)
+        info = quiz_mod.view(s.client, page.cmid)
+        _journal({"assignment": f"тест «{info['name']}»", "cmid": page.cmid, "files": [f"спроба {attempt}"],
+                  "result": f"✅ завершено, {result.get('display', '')}"})
+        return {"finished": True, "quiz": info["name"], "result": result, "doubts": _doubts(data),
+                "messages": info["messages"], "url": f"{BASE_URL}/mod/quiz/view.php?id={page.cmid}"}
+    return _run(name, go)
+
+
+@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+def quiz_history(cmid: int, account: str = "") -> dict:
+    """Архів тесту: усі спроби з оцінками (дотягує оцінку, якщо ПНС показав її пізніше — з огляду,
+    мобільного API чи різниці журналу оцінок), по кожному питанню — найкраща відома відповідь і чи
+    вона доведена, підказки на наступну спробу. Незавершені спроби не відкриває. Пише в архів на диску."""
+    name = _single(account)
+
+    def go(s: MoodleSession) -> dict:
+        st = _quiz_settings(name, s, cmid, fresh=True)
+        store = _quiz_store(name, st)
+        known = {a["attempt"]: a for a in store.attempts()}
+        for a in st["attempts"]:
+            if a["state"] != "finished":
+                continue
+            rec = known.get(a["attempt"], {})
+            if not rec:
+                store.save(a["attempt"], cmid=cmid, quiz=st["name"], course=st["course_name"], mode="поза pns-mcp",
+                           started_at=datetime.fromtimestamp(a["timestart"], tz=_KYIV).isoformat(timespec="seconds")
+                           if a.get("timestart") else "")
+            if (rec.get("result") or {}).get("source", "—") == "—":
+                _collect_result(name, s, cmid, a["attempt"])
+        bank = store.rebuild()
+        atts = store.attempts()
+        return {
+            "quiz": st["name"], "archive": str(store.dir), "warnings": quiz_mod.warnings(st),
+            "best_grade": st["best_grade"],
+            "attempts": [{"attempt": a["attempt"], "mode": a.get("mode", ""),
+                          "grade": (a.get("result") or {}).get("display", "ПНС поки не показує"),
+                          "source": (a.get("result") or {}).get("source", "—"),
+                          "doubts": len(_doubts(a))} for a in atts],
+            "questions": [{"text": b["text"][:200], "best": quiz_store.best_known(b)[0],
+                           "proven": quiz_store.best_known(b)[1], "why": quiz_store.best_known(b)[2],
+                           "wrong": b["wrong"]} for b in bank.values()],
+            "explore_allowed": st.get("grademethod") == 1,
+        }
+    return _run(name, go)
+
+
 # ── меню команд (MCP prompts) ─────────────────────────────────────────────────
 # У Claude Desktop — у меню «+» біля поля вводу, в інших клієнтах — як /-команди. Людина
 # обирає дію, а агенту не треба вгадувати, які інструменти кликати й у якому порядку.
@@ -1167,6 +1635,21 @@ my_semester — поточні бали й форма контролю; tech_car
 екзамен/залік; course_grades — що вже оцінено. Порахуй: скільки ще можна набрати до сесії, чи
 вистачає на допуск і на бажану оцінку (60 — мінімум, 74 — C, 82 — B, 90 — A), які роботи дадуть
 найбільше балів за найменше часу. Бали з кабінету — «станом на» дату, скажи її."""
+
+
+@mcp.prompt(name="take_quiz", title="📝 Пройти тест")
+def p_quiz(subject: str, quiz: str = "") -> str:
+    """Тест у ПНС: підготувати матеріали теми, пройти, перевірити з тобою й відправити."""
+    which = f"«{quiz}»" if quiz else "найближчий незданий тест (за todo)"
+    return f"""Предмет «{subject}», тест: {which}. Дій за скілом pns-quiz, якщо він є.
+1. Знайди course_id (my_semester) і cmid тесту; quiz_start(cmid) без confirm — покажи мені warnings.
+2. ДО старту прочитай матеріали теми (лекції тієї ж теми) і архів минулих спроб (quiz_history).
+3. Спитай мене одним повідомленням: інструментами чи кліками в браузері; почати; чи можна відправити
+   без моєї перевірки. Без мого «так» не починай.
+4. Перше питання — окремо, я перевіряю; потім перевір, чи можна повернутись назад.
+5. Кожна відповідь — з впевненістю й джерелом. Де не знаєш — скажи прямо і яке припущення робиш.
+6. Перед відправкою (якщо я не дозволив наперед) — таблиця відповідей і чекай «відправляй».
+7. Після — оцінка й таблиця: питання · відповідь · звідки · сумнів."""
 
 
 # Опис параметра account — у кінець опису кожного читаючого інструмента, що його приймає
