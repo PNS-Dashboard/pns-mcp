@@ -59,7 +59,10 @@ def test_full_flow(conn):
 def test_password_stored_encrypted(conn):
     _tokens(conn)
     row = conn.s.one("select password_enc from grants")
-    assert "pw" not in row["password_enc"] and conn.box.decrypt(row["password_enc"].encode()) == b"pw"
+    # шифр — base64, тож «pw» у ньому може трапитись випадково: перевіряємо, що це не відкритий
+    # текст і що розшифровується саме в пароль (раніше тест падав раз на кілька прогонів)
+    assert row["password_enc"] != "pw" and row["password_enc"].startswith("gAAAAA")
+    assert conn.box.decrypt(row["password_enc"].encode()) == b"pw"
 
 
 def test_wrong_password_and_try_limit(conn):
