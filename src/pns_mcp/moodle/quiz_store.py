@@ -252,6 +252,24 @@ def grade_row(items: list[Any], quiz_name: str) -> dict | None:
     return None
 
 
+def course_total_row(items: list[Any]) -> dict | None:
+    """Підсумок курсу з журналу (те, що ПНС показує як «Загальна»). None — журнал його не має.
+    Рядка самого тесту в журналі часто немає (тести приховані), а підсумок є майже завжди."""
+    from pns_mcp.moodle.grades import course_total
+    grade, raw = course_total(items)
+    return None if grade is None else {"grade": grade, "raw": raw}
+
+
+def total_change(before: dict | None, after: dict | None) -> dict | None:
+    """Зміна підсумку курсу до/після тесту → {before, after, change}."""
+    if not after:
+        return None
+    out = {"before": (before or {}).get("raw", "—"), "after": after["raw"]}
+    if before and before.get("grade") is not None and after.get("grade") is not None:
+        out["change"] = round(after["grade"] - before["grade"], 2)
+    return out
+
+
 def grade_diff(before: dict | None, after: dict | None) -> dict | None:
     """Оцінка з різниці журналу до/після. None — журнал нічого нового не показав."""
     if not after or after.get("grade") is None:
@@ -267,13 +285,19 @@ def grade_diff(before: dict | None, after: dict | None) -> dict | None:
 def readme(attempts: list[dict], bank: dict) -> str:
     name = next((a.get("quiz") for a in attempts if a.get("quiz")), "Тест")
     lines = [f"# {name}", "", "Архів pns-mcp: питання, відповіді й оцінки. Оновлюється автоматично.", "",
-             "## Спроби", "", "| Спроба | Почато | Режим | Оцінка | Звідки оцінка | Сумнівних |", "|---|---|---|---|---|---|"]
+             "## Спроби", "",
+             "| Спроба | Почато | Режим | Оцінка | Звідки оцінка | Підсумок курсу | Сумнівних |",
+             "|---|---|---|---|---|---|---|"]
     for a in attempts:
         r = a.get("result") or {}
         grade = r.get("display") or "ПНС поки не показує"
+        ct = r.get("course_total") or {}
+        total = f"{ct['before']} → {ct['after']}" if ct else "—"
+        if ct.get("change") is not None:
+            total += f" ({ct['change']:+g})"
         doubts = sum(1 for q in a.get("questions", {}).values() if is_doubt(q))
         lines.append(f"| {a['attempt']} | {(a.get('started_at') or a.get('created') or '')[:16].replace('T', ' ')} | "
-                     f"{a.get('mode', '')} | {grade} | {r.get('source', '—')} | {doubts} |")
+                     f"{a.get('mode', '')} | {grade} | {r.get('source', '—')} | {total} | {doubts} |")
     lines += ["", "## Питання", ""]
     for key, b in bank.items():
         ans, proven, why = best_known(b)

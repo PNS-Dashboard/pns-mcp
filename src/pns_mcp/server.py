@@ -118,7 +118,9 @@ INSTRUCTIONS = """\
 
 Здати роботу: спершу submit_assignment без confirm (перевірка), покажи користувачу завдання,
 термін, що піде і що буде замінено, problems. Здавай (confirm=True) лише після явного «так»
-саме на цю здачу; finalize і accept_statement — окремі питання. Якщо здачу вимкнено
+саме на цю здачу; finalize і accept_statement — окремі питання. Окремо «прикріпити» файл без
+здачі в ПНС не можна: confirm=True = справжня здача викладачу (у завданнях без чернеток —
+одразу «Здано на оцінення»). Кажи про це людині до «так», а після — читай state/note. Якщо здачу вимкнено
 (submit_enabled: false), не обходь це: скажи людині, як увімкнути, або дай посилання на завдання.
 
 «Що мені здати?», «чи є борги?», «що горить?» — виклич todo. Його summary уже написаний для
@@ -1035,7 +1037,12 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
       3. Той самий виклик з confirm=True. Без явного «так» у чаті confirm=True НЕ викликай.
     cmid — з course_contents; files — шляхи на комп'ютері. mode: "replace" — замінити здане, "add" — додати.
     finalize=True — натиснути «Надіслати на оцінювання» (після цього міняти зазвичай не можна).
-    accept_statement=True — заява про авторство, лише коли користувач погодився. account — рівно один акаунт."""
+    accept_statement=True — заява про авторство, лише коли користувач погодився. account — рівно один акаунт.
+
+    УВАГА: «прикріпити файл без здачі» в ПНС неможливо. confirm=True завжди = справжня здача викладачу:
+    у завданнях без чернеток (напр. проєкти АСД) «Зберегти» одразу дає статус «Здано на оцінення»,
+    і finalize нічого не змінює. Не називай результат «чернеткою», поки в відповіді state не 'draft'.
+    Перед confirm=True прямо скажи людині, що файли підуть викладачу одразу."""
     if mode not in ("replace", "add"):
         raise ValueError('mode має бути "replace" або "add"')
     if not files:
@@ -1061,6 +1068,11 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
             "limits": {"max_files": form.maxfiles, "max_mb": round(form.maxbytes / 2**20, 1) if form.maxbytes else None,
                        "accepted_types": form.accepted_types or "будь-які"},
             "needs_finalize": before["needs_finalize"],
+            "current_state": sub.submission_state(before["status"]),
+            "save_effect": ("confirm=True = СПРАВЖНЯ ЗДАЧА викладачу. Окремо «прикріпити» файл у ПНС "
+                            "не можна; чернетка існує лише в завданнях, де після збереження з'являється "
+                            "кнопка «Надіслати на оцінювання» (до першого збереження це невідомо). "
+                            "Скажи людині це прямо, а не «здам як чернетку»."),
             "problems": problems,
             "warnings": [],
         }
@@ -1113,15 +1125,25 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
         _journal({"assignment": after["name"], "cmid": cmid, "files": names,
                   "result": "✅ здано" + (" і надіслано на оцінювання" if finalize else "")
                   if not missing else f"⚠️ не з'явились: {', '.join(missing)}"})
+        state = sub.submission_state(after["status"])
+        if after["needs_finalize"]:
+            note = ("Файли збережено як ЧЕРНЕТКУ: викладач їх ще не бачить як здані. Завдання чекає "
+                    "«Надіслати на оцінювання» — повтори з finalize=True, якщо користувач цього хоче.")
+        elif state == "submitted":
+            note = ("Роботу ЗДАНО викладачу одразу: у цьому завданні немає кроку чернетки, «Зберегти» = здача. "
+                    "Змінити файли можна, поки завдання відкрите (mode=\"replace\"); "
+                    "окремого «Надіслати на оцінювання» тут немає.")
+        else:
+            note = ""
         return {
             "submitted": not missing,
+            "state": state,                       # draft | submitted | none
             "assignment": after["name"],
             "status": after["status"],
             "submitted_files": after["submitted_files"],
             "missing_after_submit": missing,
             "needs_finalize": after["needs_finalize"],
-            "note": ("Файли збережено, але завдання ще чекає «Надіслати на оцінювання» — "
-                     "повтори з finalize=True, якщо користувач цього хоче.") if after["needs_finalize"] else "",
+            "note": note,
         }
     return _run(name, go)
 
@@ -1259,11 +1281,15 @@ def _collect_result(name: str, s: MoodleSession, cmid: int, attempt: int) -> dic
         res["grade"] = round(res["sumgrades"] / st["sumgrades"] * (st.get("grade") or st["sumgrades"]), 2)
         res["grade_max"] = st.get("grade") or st["sumgrades"]
         res["display"] = f"{res['grade']:g}/{res['grade_max']:g} ({res['sumgrades']:g} з {res['max']:g} балів)"
-    else:
-        try:
-            after = quiz_store.grade_row(grades.get_course_grades(s, st["course_id"], with_status=False), st["name"])
-        except Exception:  # noqa: BLE001
-            after = None
+    try:
+        items = grades.get_course_grades(s, st["course_id"], with_status=False)
+    except Exception:  # noqa: BLE001 — журнал недоступний: лишаємо те, що дав ПНС
+        items = []
+    change = quiz_store.total_change(data.get("course_total_before"), quiz_store.course_total_row(items))
+    if change:
+        res["course_total"] = change
+    if res.get("grade") is None:
+        after = quiz_store.grade_row(items, st["name"])
         diff = quiz_store.grade_diff(data.get("grades_before"), after)
         if diff:
             res.update(grade=diff["grade"], display=f"{diff['raw']} (було {diff['before']})",
@@ -1320,8 +1346,11 @@ def quiz_start(cmid: int, confirm: bool = False, auto_submit: bool = False, pass
                     info["archive"] = {"dir": str(store.dir), "attempts": len(past),
                                        "proven_answers": sum(1 for b in store.rebuild().values() if b.get("correct"))}
                 try:
-                    row = quiz_store.grade_row(grades.get_course_grades(s, st["course_id"], with_status=False), st["name"])
-                    store.save_pending({"grade_row": row})
+                    items = grades.get_course_grades(s, st["course_id"], with_status=False)
+                    total = quiz_store.course_total_row(items)
+                    store.save_pending({"grade_row": quiz_store.grade_row(items, st["name"]), "course_total": total})
+                    if total:
+                        info["course_total"] = total["raw"]
                 except Exception:  # noqa: BLE001 — журнал недоступний: оцінку візьмемо з ПНС
                     pass
             info["next"] = (QUIZ_OFF if not quiz_allowed() else reason or (
@@ -1342,6 +1371,7 @@ def quiz_start(cmid: int, confirm: bool = False, auto_submit: bool = False, pass
                        started_at=prev.get("started_at") or datetime.now(tz=_KYIV).isoformat(timespec="seconds"),
                        auto_submit=auto_submit or prev.get("auto_submit", False),
                        grades_before=prev.get("grades_before") or store.pending().get("grade_row"),
+                       course_total_before=prev.get("course_total_before") or store.pending().get("course_total"),
                        settings={k: st[k] for k in ("navmethod", "overduehandling", "grademethod",
                                                     "timelimit", "attempts_allowed", "rules")})
         state = _quiz_state(name, s, attempt, cmid, with_images)
@@ -1489,6 +1519,7 @@ def quiz_record(cmid: int, attempt: int, questions: list[dict], answers: dict[st
                           started_at=prev.get("started_at") or datetime.now(tz=_KYIV).isoformat(timespec="seconds"),
                           auto_submit=auto_submit or prev.get("auto_submit", False),
                           grades_before=prev.get("grades_before") or store.pending().get("grade_row"),
+                          course_total_before=prev.get("course_total_before") or store.pending().get("course_total"),
                           questions=recs, **({"can_go_back": can_go_back} if can_go_back is not None else {}))
         return {"archive": str(store.dir), "recorded": len(recs), "doubts": _doubts(data),
                 "next": "Після відправки кліком у панелі — quiz_history(cmid), щоб забрати оцінку."}
@@ -1573,6 +1604,8 @@ def quiz_history(cmid: int, account: str = "") -> dict:
             "attempts": [{"attempt": a["attempt"], "mode": a.get("mode", ""),
                           "grade": (a.get("result") or {}).get("display", "ПНС поки не показує"),
                           "source": (a.get("result") or {}).get("source", "—"),
+                          **({"course_total": a["result"]["course_total"]}
+                             if (a.get("result") or {}).get("course_total") else {}),
                           "doubts": len(_doubts(a))} for a in atts],
             "questions": [{"text": b["text"][:200], "best": quiz_store.best_known(b)[0],
                            "proven": quiz_store.best_known(b)[1], "why": quiz_store.best_known(b)[2],

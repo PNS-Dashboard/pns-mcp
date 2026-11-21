@@ -92,3 +92,41 @@ def test_store_merge_and_readme(tmp_path):
     assert "| 1 |" in text and "9/9" in text and "впевненість 60%" in text and key in bank
     st.save_pending({"grade_row": {"raw": "-"}})
     assert st.pending()["grade_row"] == {"raw": "-"}
+
+
+# Журнал ОНС: тести приховані, видно лише «Загальна» з підказкою агрегації поруч із назвою.
+_ONS_GRADES = """<div id="region-main"><table>
+<tr><th class="header column-itemname" id="itemname">Елемент оцінювання</th></tr>
+<tr><th class="level1 levelodd column-itemname"><i class="icon fa fa-folder" title="Категорія"></i>
+Основи національного спротиву</th></tr>
+<tr><th class="level1 levelodd baggt b2b column-itemname">
+<span class="gradeitemheader" title="Загальна"><img alt="Сума балів"/>Загальна</span>
+<div class="gradeitemdescription">Врахувати порожні оцінки.</div></th>
+<td class="column-grade">75,00</td><td class="column-range">0–100</td></tr>
+</table></div>"""
+
+
+def _sess(html):
+    resp = SimpleNamespace(text=html, raise_for_status=lambda: None)
+    return SimpleNamespace(userid=1, client=SimpleNamespace(get=lambda *a, **k: resp))
+
+
+def test_course_total_snapshot_when_quiz_row_hidden():
+    from pns_mcp.moodle import grades
+    items = grades.get_course_grades(_sess(_ONS_GRADES), 13223, with_status=False)
+    assert [it.name for it in items] == ["Загальна"]                      # без «Врахувати порожні оцінки.»
+    assert qs.grade_row(items, "Тест 9. Тактична підготовка") is None     # рядка тесту немає
+    before = qs.course_total_row(items)
+    assert before == {"grade": 75.0, "raw": "75,00"}
+    after = {"grade": 81.82, "raw": "81,82"}
+    assert qs.total_change(before, after) == {"before": "75,00", "after": "81,82", "change": 6.82}
+    assert qs.total_change(None, after) == {"before": "—", "after": "81,82"}   # знімка до старту не було
+    assert qs.total_change(before, None) is None
+
+
+def test_readme_shows_course_total(tmp_path):
+    st = qs.Store(tmp_path, "ОНС", "Тест 9")
+    st.save(1, quiz="Тест 9", mode="api", result={
+        "display": "6.82/9", "source": "ПНС", "course_total": {"before": "75,00", "after": "81,82", "change": 6.82}})
+    st.rebuild()
+    assert "75,00 → 81,82 (+6.82)" in (st.dir / "README.md").read_text(encoding="utf-8")

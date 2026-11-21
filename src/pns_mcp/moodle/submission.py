@@ -10,6 +10,14 @@
     4. POST view.php (action=savesubmission) — «Зберегти»: чернетка стає відповіддю.
     5. Якщо в завданні ввімкнено «Надіслати на оцінювання» — окремий крок підтвердження
        (action=submit → confirmsubmit). Робиться лише з finalize=True.
+
+ВАЖЛИВО: «прикріпити файл без здачі» в ПНС неможливо. Є два типи завдань:
+    • з чернетками (submissiondrafts=1): після кроку 4 статус «Чернетка (не надіслано)»,
+      викладач роботу не оцінює, поки не виконано крок 5;
+    • без чернеток (як навчальні проєкти АСД): після кроку 4 статус одразу «Здано на оцінення»,
+      кроку 5 немає, finalize нічого не змінює.
+До першого збереження відрізнити їх за сторінкою не можна — тому confirm=True треба вважати
+справжньою здачею, а тип завдання читати з submission_state() після збереження.
 """
 from __future__ import annotations
 
@@ -86,6 +94,17 @@ def status(client: httpx.Client, cmid: int) -> dict:
         "needs_finalize": any(a["action"] == "submit" for a in actions),
         "actions": actions,
     }
+
+
+def submission_state(rows: dict[str, str]) -> str:
+    """Стан відповіді за рядком «Статус роботи»: 'none' (спроб немає), 'draft' (чернетка,
+    викладач ще не бачить як здане) або 'submitted' (здано на оцінення)."""
+    text = rows.get("Статус роботи", "").lower()
+    if "чернетк" in text:
+        return "draft"
+    if "здано" in text or "надісл" in text:
+        return "submitted"
+    return "none"
 
 
 def _filemanager_options(html: str) -> dict:

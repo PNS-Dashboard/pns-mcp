@@ -138,7 +138,9 @@ def get_course_grades(sess: MoodleSession, course_id: int,
         name_cell = row.select_one("td.column-itemname, th.column-itemname")
         if not name_cell:
             continue
-        name = name_cell.get_text(strip=True)
+        # назва — у .gradeitemheader; поруч буває .gradeitemdescription («Врахувати порожні оцінки.»)
+        header = name_cell.select_one(".gradeitemheader")
+        name = (header or name_cell).get_text(strip=True)
         if not name:
             continue
         classes = name_cell.get("class", []) or []
