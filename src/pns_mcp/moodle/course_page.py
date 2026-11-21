@@ -118,3 +118,31 @@ def parse_course_page(html: str) -> list[PageSection] | None:
                                summary=_text(summary, 400), summary_html=_rich(summary),
                                optional=bool(_OPTIONAL.search(name)), modules=mods))
     return out
+
+
+def fill_tile_sections(client, course_id: int, sections: list[PageSection], html: str) -> None:
+    """Формат «плитки» (format_tiles): на головній сторінці вміст секцій не вшитий, він
+    підтягується лише при кліку на плитку — тож парсер бачить «Секція N» без модулів
+    (курс ООП 12238: Лекції, Лабораторні, Контрольні, ІНДЗ). Порожні секції добираємо з
+    /course/view.php?id=…&section=N. Лише в курсах-плитках (формат — у класі body), щоб
+    у звичайних курсах не робити зайвих запитів на кожну порожню секцію."""
+    if "format-tiles" not in html:
+        return
+    for s in sections:
+        if s.modules:
+            continue
+        try:
+            r = client.get("/course/view.php", params={"id": course_id, "section": s.num})
+        except Exception:  # noqa: BLE001 — ПНС лежить: лишаємо як є
+            return
+        if r.status_code != 200 or "/enrol/" in str(r.url):
+            continue
+        got = parse_course_page(r.text) or []
+        one = next((g for g in got if g.num == s.num), got[0] if len(got) == 1 else None)
+        if one is None or not one.modules:
+            continue
+        s.modules = one.modules
+        if s.name == f"Секція {s.num}" and one.name != s.name:
+            s.name = one.name
+        if not s.summary:
+            s.summary, s.summary_html = one.summary, one.summary_html

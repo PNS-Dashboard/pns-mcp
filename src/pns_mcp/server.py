@@ -54,7 +54,7 @@ from pns_mcp.moodle import search as search_mod
 from pns_mcp.moodle import submission as sub
 from pns_mcp.moodle.assign_page import parse_assign_intro
 from pns_mcp.moodle.auth import BadCredentials, MoodleSession, login
-from pns_mcp.moodle.course_page import parse_course_page
+from pns_mcp.moodle.course_page import fill_tile_sections, parse_course_page
 from pns_mcp.moodle.soup import main_soup
 from pns_mcp.moodle import sync as sync_mod
 from pns_mcp.moodle import text as text_mod
@@ -773,6 +773,7 @@ def course_contents(course_id: int, account: str = "") -> Any:
         sections = parse_course_page(r.text)
         if sections is None:
             raise RuntimeError("Не вдалось розібрати сторінку курсу (немає доступу чи змінилась верстка)")
+        fill_tile_sections(s.client, course_id, sections, r.text)
         rows = _plain(sections)
         for sec in rows:          # HTML-копії тексту лише роздувають відповідь
             sec.pop("summary_html", None)

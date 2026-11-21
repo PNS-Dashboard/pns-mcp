@@ -17,7 +17,7 @@ import httpx
 
 from pns_mcp.moodle import files as files_mod
 from pns_mcp.moodle import submission as sub
-from pns_mcp.moodle.course_page import PageSection, parse_course_page
+from pns_mcp.moodle.course_page import PageSection, fill_tile_sections, parse_course_page
 
 # вид роботи → шаблон його назви (родовий/називний відмінки, скорочення)
 _KINDS = [
@@ -102,6 +102,7 @@ def overview(client: httpx.Client, course_id: int, base_url: str, with_files: bo
     sections: list[PageSection] | None = parse_course_page(r.text)
     if sections is None:
         raise RuntimeError("Не вдалось розібрати сторінку курсу (немає доступу чи змінилась верстка)")
+    fill_tile_sections(client, course_id, sections, r.text)
     title = re.search(r"<title>([^<]*)</title>", r.text)
 
     works: dict[tuple[str, str], Work] = {}
