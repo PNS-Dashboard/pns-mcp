@@ -1304,7 +1304,7 @@ def _collect_result(name: str, s: MoodleSession, cmid: int, attempt: int) -> dic
 
 
 @tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
-def quiz_start(cmid: int, confirm: bool = False, auto_submit: bool = False, password: str = "",
+def quiz_start(cmid: int, confirm: bool = False, password: str = "",
                with_images: bool = True, account: str = "") -> dict:
     """Тест ПНС (mod/quiz): інформація або старт спроби в режимі «api».
 
@@ -1313,8 +1313,8 @@ def quiz_start(cmid: int, confirm: bool = False, auto_submit: bool = False, pass
          коли час вийде, блокування паралельних з'єднань), blocked, що відомо з минулих спроб.
          Заодно знімок журналу оцінок — щоб потім знайти оцінку, якщо ПНС її не покаже.
       2. ДО старту прочитай матеріали теми: під час спроби з тесту НЕ виходити й нікуди не переходити.
-      3. confirm=True лише після явного «так» на цей тест. auto_submit=True — лише якщо людина
-         заздалегідь дозволила відправити без перевірки; інакше перед відправкою вона перевіряє відповіді.
+      3. confirm=True лише після явного «так» на цей тест. Відправка — завжди лише після того, як
+         людина переглянула відповіді (quiz_finish з user_confirmed=True); наперед її не дозволити.
     Режим браузера: тут лише confirm=False, старт — кліком у панелі, архів — quiz_record.
     → attempt, час, питання з варіантами, answer_format, картинки (images[].path), known_from_past.
     cmid — id модуля тесту з course_contents. password — якщо тест під паролем. account — рівно один акаунт."""
@@ -1370,13 +1370,12 @@ def quiz_start(cmid: int, confirm: bool = False, auto_submit: bool = False, pass
             prev = store.load(attempt)
             store.save(attempt, cmid=cmid, quiz=st["name"], course=st["course_name"], mode="api",
                        started_at=prev.get("started_at") or datetime.now(tz=_KYIV).isoformat(timespec="seconds"),
-                       auto_submit=auto_submit or prev.get("auto_submit", False),
                        grades_before=prev.get("grades_before") or store.pending().get("grade_row"),
                        course_total_before=prev.get("course_total_before") or store.pending().get("course_total"),
                        settings={k: st[k] for k in ("navmethod", "overduehandling", "grademethod",
                                                     "timelimit", "attempts_allowed", "rules")})
         state = _quiz_state(name, s, attempt, cmid, with_images)
-        out = {"quiz": info["name"], "auto_submit": auto_submit, **state}
+        out = {"quiz": info["name"], **state}
         if store:
             bank = quiz_store.build_bank([a for a in store.attempts() if a["attempt"] != attempt])
             tips = quiz_store.plan_answers(bank, state["questions"], st.get("grademethod"))
@@ -1490,7 +1489,7 @@ def quiz_probe_back(attempt: int, page: int = 1, account: str = "") -> dict:
 
 @tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def quiz_record(cmid: int, attempt: int, questions: list[dict], answers: dict[str, Any],
-                auto_submit: bool = False, can_go_back: bool | None = None, account: str = "") -> dict:
+                can_go_back: bool | None = None, account: str = "") -> dict:
     """Архів спроби в режимі «browser»: агент передає те, що прочитав і обрав у панелі браузера.
     Саму спробу сервер НЕ відкриває (одна спроба — одна сесія). Пиши після кожної сторінки.
 
@@ -1518,7 +1517,6 @@ def quiz_record(cmid: int, attempt: int, questions: list[dict], answers: dict[st
             recs[quiz_store.key_for(rec["text"], rec.get("rows") or [], rec["options"])] = rec
         data = store.save(attempt, cmid=cmid, quiz=st["name"], course=st["course_name"], mode="browser",
                           started_at=prev.get("started_at") or datetime.now(tz=_KYIV).isoformat(timespec="seconds"),
-                          auto_submit=auto_submit or prev.get("auto_submit", False),
                           grades_before=prev.get("grades_before") or store.pending().get("grade_row"),
                           course_total_before=prev.get("course_total_before") or store.pending().get("course_total"),
                           questions=recs, **({"can_go_back": can_go_back} if can_go_back is not None else {}))
@@ -1533,8 +1531,8 @@ def quiz_finish(attempt: int, confirm: bool = False, user_confirmed: bool = Fals
 
     confirm=False — підсумок: стан питань, що без відповіді, скільки часу, doubts (сумніви з
     припущеннями), чи дозволена авто-відправка. ПНС не змінюється.
-    confirm=True — відправити (НЕЗВОРОТНО). Якщо на старті не було auto_submit=True, потрібен ще
-    user_confirmed=True — лише після того, як людина переглянула відповіді й сказала «відправляй».
+    confirm=True — відправити (НЕЗВОРОТНО), і лише разом з user_confirmed=True: людина переглянула
+    відповіді й сказала «відправляй». Авто-відправки без перегляду немає — тест оцінюється.
     Після відправки: оцінка з огляду, мобільного API або з різниці журналу оцінок; усе — в архів."""
     _guard_api(attempt)
     name = _single(account)
@@ -1549,16 +1547,14 @@ def quiz_finish(attempt: int, confirm: bool = False, user_confirmed: bool = Fals
             data = _quiz_store(name, _quiz_settings(name, s, page.cmid)).load(attempt)
         except Exception:  # noqa: BLE001
             pass
-        auto = bool(data.get("auto_submit"))
         if not confirm:
             return {"questions": summ["questions"], "unanswered": empty, **_left(summ["time_left"]),
-                    "doubts": _doubts(data), "auto_submit": auto, "quiz_enabled": quiz_allowed(),
-                    "next": QUIZ_OFF if not quiz_allowed() else
-                    ("Авто-відправку дозволено — можна confirm=True." if auto else NEED_CONFIRM)
+                    "doubts": _doubts(data), "quiz_enabled": quiz_allowed(),
+                    "next": QUIZ_OFF if not quiz_allowed() else NEED_CONFIRM
                     + (f" Увага: без відповіді {', '.join(empty)}." if empty else "")}
         if not quiz_allowed():
             raise PermissionError(QUIZ_OFF)
-        if not auto and not user_confirmed:
+        if not user_confirmed:              # завжди: оцінюваний тест не відправляємо без перегляду
             raise PermissionError(NEED_CONFIRM)
         try:
             quiz_mod.finish(s.client, attempt, page.cmid)
