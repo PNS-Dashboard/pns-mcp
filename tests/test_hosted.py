@@ -14,6 +14,8 @@ def test_hosted_tools_and_isolation():
                        credentials=lambda t: ("k", "u", "p"), allowed_hosts=["x.test"])
     names = set(app._tool_manager._tools)
     assert not names & hosted.LOCAL_ONLY and {"todo", "my_semester", "tech_card"} <= names
+    # чужий сервер лише читає: ні здачі, ні тестів, ні файлів на своєму диску
+    assert not {n for n in names if n.startswith(("submit_", "quiz_", "sync_", "download_"))}
     assert all(t.is_async for t in app._tool_manager._tools.values())
     tok = server.HOSTED_ACCOUNT.set("acc-7")
     try:

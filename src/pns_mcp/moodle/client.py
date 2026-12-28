@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -72,32 +71,6 @@ class Deadline:
     url: str = ""                     # пряме посилання на подію в ПНС
     actionable: bool = True           # False = дію вже виконано (Moodle сама це знає —
                                        # напр. "Здати роботу" стає non-actionable після здачі)
-
-
-_MODULE_SPLIT = re.compile(r'id="module-(\d+)"')
-_GROUP_RESTRICTED = re.compile(r'availabilityinfo[^>]*>.{0,300}?(?:групи|групування)', re.S)
-
-
-def group_restricted_modules(html: str) -> set[int]:
-    """id модулів курсу, недоступних студенту через обмеження за групою.
-
-    Календар Moodle віддає таку подію (тест для іншої спеціальності на спільному курсі) з
-    actionable=False — так само, як і здану роботу; відрізнити можна лише за HTML курсу:
-    там у модуля є «Обмежений · Доступно якщо: Ви належите до групи …». Обмеження за
-    датою («Доступно з …») сюди не потрапляє — такий дедлайн студенту ще актуальний."""
-    parts = _MODULE_SPLIT.split(html)   # [до, id1, тіло1, id2, тіло2, ...]
-    return {int(parts[i]) for i in range(1, len(parts) - 1, 2)
-            if _GROUP_RESTRICTED.search(parts[i + 1])}
-
-
-def get_group_restricted_modules(sess: MoodleSession, course_id: int) -> set[int]:
-    """Не вдалось отримати сторінку → порожня множина (нічого не ховаємо)."""
-    try:
-        r = sess.client.get("/course/view.php", params={"id": course_id})
-        r.raise_for_status()
-        return group_restricted_modules(r.text)
-    except Exception:  # noqa: BLE001 — не вдалось → нічого не ховаємо (краще зайвий, ніж втрачений дедлайн)
-        return set()
 
 
 def get_recent_courses(sess: MoodleSession) -> list[Course]:

@@ -1,6 +1,7 @@
 """MCP-сервер ПНС ХНЕУ (pns.hneu.edu.ua): ШІ-агент ходить у Moodle напряму від імені студента.
 
-Налаштування — змінні оточення (або файл .env у корені проєкту):
+Налаштування — змінні оточення або файл .env (де він лежить — config.py; змінює їх сторінка
+`pns-mcp-setup`, і сервер підхоплює нове без перезапуску):
     PNS_USERNAME / PNS_PASSWORD                  акаунт за замовчуванням ("default")
     PNS_USERNAME__<NAME> / PNS_PASSWORD__<NAME>  додаткові акаунти, звертання — account="<name>"
     PNS_MAX_PARALLEL                             скільки акаунтів опитувати одночасно (5)
@@ -22,11 +23,14 @@
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 import json
+import logging
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -37,10 +41,13 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 from zoneinfo import ZoneInfo
 
+import anyio
 import httpx
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
+from pns_mcp import config
+from pns_mcp import version as version_mod
 from pns_mcp.cabinet import personal_plan as cabinet_plan
 from pns_mcp.cabinet import schedule as cabinet_schedule
 from pns_mcp.moodle import attendance as att
@@ -64,26 +71,29 @@ from pns_mcp.moodle import points as points_mod
 from pns_mcp.moodle import naming as naming_mod
 from pns_mcp.moodle import semester as semester_mod
 from pns_mcp.moodle.ws import WS
-from pns_mcp import version as version_mod
 
-
-def _load_env_file() -> None:
-    path = Path(__file__).resolve().parents[2] / ".env"
-    if not path.exists():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
-_load_env_file()
+_revision = config.load()
 BASE_URL = os.environ.get("PNS_BASE_URL", "https://pns.hneu.edu.ua").rstrip("/")
 _KYIV = ZoneInfo("Europe/Kyiv")
+T = TypeVar("T")
 
-INSTRUCTIONS = """\
+# Тести вимкнено (так за замовчуванням) — їхні інструменти не реєструються, а правила не займають
+# контекст: лишається quiz_start, який показує інформацію про тест і каже, як увімкнути решту.
+QUIZ_ON = config.flag("PNS_ALLOW_QUIZ")
+QUIZ_RULES = """\
+Пройти тест («пройди тест 8»): деталі — скіл pns-quiz. Коротко: quiz_start(cmid) без confirm
+(спроби, час, warnings, blocked) і ДО старту прочитай матеріали теми. Спитай одним питанням:
+режим (інструменти чи кліки в браузері) і чи починати. Перше питання — окремо, людина перевіряє,
+потім перевірка «назад» (quiz_probe_back) з другої сторінки. Під час спроби з тесту не виходити й
+нікуди не переходити; одна спроба — один режим. Кожна відповідь — з confidence і source; сумніви
+з припущенням показуй людині. Перед відправкою завжди — таблиця відповідей і «відправляй» від людини
+(user_confirmed=True). Після — оцінка й архів (quiz_history).
+""" if QUIZ_ON else """\
+Проходження тестів вимкнено: quiz_start лише покаже спроби, час і термін. Браузером це не обходь;
+людина може ввімкнути тести сама — open_settings.
+"""
+
+INSTRUCTIONS = f"""\
 Ти — помічник студента ХНЕУ з навчання: знаєш його предмети, тех. карти, бали, терміни й
 ПНС (pns.hneu.edu.ua, Moodle). Дані про навчання бери лише з цих інструментів: пам'ять і
 минулі чати бувають застарілі, а pns-dashboard.com чи браузер для цього не потрібні. Відповідай мовою користувача, коротко й по-людськи: назви
@@ -121,22 +131,18 @@ INSTRUCTIONS = """\
 саме на цю здачу; finalize і accept_statement — окремі питання. Окремо «прикріпити» файл без
 здачі в ПНС не можна: confirm=True = справжня здача викладачу (у завданнях без чернеток —
 одразу «Здано на оцінення»). Кажи про це людині до «так», а після — читай state/note. Якщо здачу вимкнено
-(submit_enabled: false), не обходь це: скажи людині, як увімкнути, або дай посилання на завдання.
+(submit_enabled: false), не обходь це: запропонуй open_settings або дай посилання на завдання.
+
+Налаштування (логін і пароль ПНС, ще один акаунт, здача, тека курсів) людина змінює сама у вікні,
+яке відкриває open_settings. Клич його, коли вона про це просить або коли ПНС не прийняв пароль.
+Паролів у чаті не проси й не приймай.
 
 «Що мені здати?», «чи є борги?», «що горить?» — виклич todo. Його summary уже написаний для
 людини: покажи як є (групи, курс жирним, коли здати), потім одним-двома реченнями — з чого
 почати (спершу борги, які ще приймають, потім найближчий термін). Не переказуй сирий JSON
 і не називай id. Якщо людина хоче деталей по роботі — sync_course або submission_status.
 
-Пройти тест («пройди тест 8»): деталі — скіл pns-quiz. Коротко: quiz_start(cmid) без confirm
-(спроби, час, warnings, blocked) і ДО старту прочитай матеріали теми. Спитай одним питанням:
-режим (інструменти чи кліки в браузері), старт, і чи можна відправити без перевірки. Перше питання —
-окремо, людина перевіряє, потім перевірка «назад» (quiz_probe_back) з другої сторінки. Під час спроби
-з тесту не виходити й нікуди не переходити; одна спроба — один режим. Кожна відповідь — з
-confidence і source; сумніви з припущенням показуй людині. Без дозволу наперед — таблиця відповідей
-і «відправляй» від людини (user_confirmed=True). Після — оцінка й архів (quiz_history). Якщо тести
-вимкнено (quiz_enabled: false), не обходь це браузером: скажи, як увімкнути.
-
+{QUIZ_RULES}
 Особливості ПНС:
 - час київський; «18.11, 05:00» — це ніч з 17-го на 18-те;
 - курси переюзаються між потоками: роботи з давніми термінами (минулі роки) — не борг;
@@ -149,6 +155,8 @@ confidence і source; сумніви з припущенням показуй л
 
 
 mcp = FastMCP("pns", instructions=INSTRUCTIONS)
+mcp._mcp_server.version = version_mod.__version__      # інакше клієнти показують версію бібліотеки mcp
+logging.getLogger("httpx").setLevel(logging.WARNING)   # інакше адреси запитів разом із sesskey — у журналі застосунку
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
 
 
@@ -158,45 +166,60 @@ def _compact(obj: Any) -> str:
     return json.dumps(_plain(obj), ensure_ascii=False, separators=(",", ":"), default=str)
 
 
-def tool(**kw: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+_turns: dict[str, threading.Lock] = {}
+
+
+def tool(when: bool = True, **kw: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """@mcp.tool, що віддає компактний JSON. Сама функція лишається як є (для тестів і
-    внутрішніх викликів): у FastMCP реєструється обгортка з тим самим підписом."""
+    внутрішніх викликів): у FastMCP реєструється обгортка з тим самим підписом.
+
+    Робота йде в окремому потоці: синхронну функцію FastMCP виконав би просто в циклі подій, і
+    на кілька хвилин sync_course сервер переставав би відповідати клієнту навіть на ping.
+    Читання йдуть паралельно, а дії, що щось змінюють, — по одній на сімейство (quiz_*, submit_*,
+    sync_*…): дві відповіді на тест одночасно затерли б одна одну."""
     def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
-        @functools.wraps(fn)
-        def run(*args: Any, **kwargs: Any) -> Any:
-            out = fn(*args, **kwargs)
+        turn = (contextlib.nullcontext() if kw["annotations"].readOnlyHint else
+                _turns.setdefault(fn.__name__.partition("_")[0], threading.Lock()))
+
+        def call(*args: Any, **kwargs: Any) -> str:
+            _refresh()
+            try:
+                with turn:
+                    out = fn(*args, **kwargs)
+            except httpx.HTTPError as e:
+                raise RuntimeError(_explain(e)) from e
             return out if isinstance(out, str) else _compact(out)
-        mcp.tool(structured_output=False, **kw)(run)
+
+        @functools.wraps(fn)
+        async def run(*args: Any, **kwargs: Any) -> str:
+            return await anyio.to_thread.run_sync(functools.partial(call, *args, **kwargs))
+        if when:
+            mcp.tool(structured_output=False, **kw)(run)
         return fn
     return deco
 
 
+def _explain(e: Exception) -> str:
+    """Помилка мережі — людською мовою: у httpx текст або порожній, або англійський з повною адресою."""
+    if not isinstance(e, httpx.HTTPError):
+        return f"{type(e).__name__}: {e}"
+    try:
+        url = e.request.url
+    except RuntimeError:                       # помилка без запиту
+        url = httpx.URL("")
+    site, why = "Кабінет ХНЕУ" if "cabinet" in url.host else "ПНС", type(e).__name__
+    if isinstance(e, httpx.HTTPStatusError):
+        why = f"помилка {e.response.status_code}"
+        if e.response.status_code < 500:
+            return f"{site}: {why} на {url.path} — немає такої сторінки або доступу до неї"
+    return f"{site} не відповідає ({why}). Перевір інтернет і спробуй за кілька хвилин: сайт міг лягти."
+
+
 # ── акаунти ───────────────────────────────────────────────────────────────────
 
-DEFAULT = "default"
+DEFAULT = config.DEFAULT
 ALL = "all"
-_USER_KEY = re.compile(r"PNS_USERNAME__([A-Za-z0-9_]+)", re.IGNORECASE)
-
-
-def _load_accounts() -> dict[str, tuple[str, str]]:
-    """name → (логін, пароль). На Windows ключі env завжди у верхньому регістрі,
-    тож імена акаунтів нормалізуємо до нижнього."""
-    found: dict[str, tuple[str, str]] = {}
-    user, pwd = os.environ.get("PNS_USERNAME"), os.environ.get("PNS_PASSWORD")
-    if user and pwd:
-        found[DEFAULT] = (user, pwd)
-    for key in sorted(os.environ):
-        m = _USER_KEY.fullmatch(key)
-        if not m:
-            continue
-        suffix = m.group(1)
-        pwd = os.environ.get(f"PNS_PASSWORD__{suffix}") or os.environ.get(f"PNS_PASSWORD__{suffix.upper()}")
-        if os.environ[key] and pwd:
-            found[suffix.lower()] = (os.environ[key], pwd)
-    return found
-
-
-_ACCOUNTS = _load_accounts()
+_ACCOUNTS = config.accounts()
 
 
 def _key(text: str) -> str:
@@ -227,10 +250,38 @@ def _load_aliases() -> tuple[dict[str, list[str]], dict[str, str]]:
 
 _ALIASES, _LOOKUP = _load_aliases()
 _MAX_PARALLEL = max(1, int(os.environ.get("PNS_MAX_PARALLEL") or 5))
-DOWNLOAD_DIR = Path(os.path.expanduser(os.environ.get("PNS_DOWNLOAD_DIR") or "~/Downloads/pns-mcp"))
+DOWNLOAD_DIR = config.folder("PNS_DOWNLOAD_DIR", "~/Downloads/pns-mcp")
 _MAX_DOWNLOAD_MB = max(1, int(os.environ.get("PNS_MAX_DOWNLOAD_MB") or 500))
-COURSES_DIR = Path(os.path.expanduser(os.environ.get("PNS_COURSES_DIR") or "~/ПНС"))
+COURSES_DIR = config.folder("PNS_COURSES_DIR", "~/ПНС")
 _ws_clients: dict[str, WS] = {}
+_refresh_lock = threading.Lock()
+
+
+def _refresh() -> None:
+    """Людина щось змінила у вікні налаштувань — підхопити без перезапуску застосунку."""
+    global _revision, _ACCOUNTS, _ALIASES, _LOOKUP, COURSES_DIR, DOWNLOAD_DIR
+    if HOSTED_ACCOUNT.get():               # там акаунти приходять з токена, а не з файлу
+        return
+    with _refresh_lock:
+        if (now := config.load()) == _revision:
+            return
+        _revision = now
+        old, _ACCOUNTS = _ACCOUNTS, config.accounts()
+        for name in old:
+            if _ACCOUNTS.get(name) != old[name]:
+                drop_account(name)
+        _ALIASES, _LOOKUP = _load_aliases()
+        COURSES_DIR = config.folder("PNS_COURSES_DIR", "~/ПНС")
+        DOWNLOAD_DIR = config.folder("PNS_DOWNLOAD_DIR", "~/Downloads/pns-mcp")
+
+
+def drop_account(name: str) -> None:
+    """Логін чи пароль змінились — стара сесія й токен більше не годяться."""
+    _refused.pop(name, None)
+    _sessions.pop(name, None)
+    ws = _ws_clients.pop(name, None)
+    if ws:
+        ws.close()
 
 
 def _ws(name: str) -> WS:
@@ -243,8 +294,8 @@ def _ws(name: str) -> WS:
 
 def _default_name() -> str:
     if not _ACCOUNTS:
-        raise RuntimeError("Немає жодного акаунта — задай PNS_USERNAME / PNS_PASSWORD "
-                           "(або PNS_USERNAME__<NAME> / PNS_PASSWORD__<NAME>) у .env чи в конфігу MCP")
+        raise RuntimeError("Ще немає логіна ПНС. Виклич open_settings: відкриється вікно, де людина сама "
+                           "введе логін і пароль. У чаті їх не проси.")
     return DEFAULT if DEFAULT in _ACCOUNTS else next(iter(_ACCOUNTS))
 
 
@@ -307,7 +358,7 @@ def _cached(user: str, key: tuple, fn: Callable[[], T]) -> T:
 
 def _forget(user: str) -> None:
     """Після здачі роботи — свіжі дані: календар і статуси змінились."""
-    for k in [k for k in _cache if k[0] == user]:
+    for k in [k for k in list(_cache) if k[0] == user]:
         _cache.pop(k, None)
 
 
@@ -327,8 +378,9 @@ def _plan(s: MoodleSession) -> dict:
 def _contents(name: str, user: str, course_id: int) -> list:
     return _cached(user, ("contents", course_id),
                    lambda: _ws(name).call("core_course_get_contents", courseid=course_id))
-_locks: dict[str, threading.Lock] = {name: threading.Lock() for name in _ACCOUNTS}
-T = TypeVar("T")
+
+
+_locks: dict[str, threading.Lock] = {}
 
 
 def _expiry_hook(r: httpx.Response) -> None:
@@ -337,34 +389,47 @@ def _expiry_hook(r: httpx.Response) -> None:
         raise SessionExpired("сесія ПНС завершилась")
 
 
+# Акаунти, яким ПНС щойно відмовив. Агент після помилки кличе наступний інструмент, а кожна нова
+# невдала спроба входу наближає блокування акаунта — тож кілька хвилин не стукаємо повторно.
+REFUSED_FOR = 300.0
+_refused: dict[str, float] = {}
+
+
 def _new_session(name: str) -> MoodleSession:
     user, pwd = _ACCOUNTS[name]
+    refused = (f"ПНС не прийняв логін чи пароль акаунта {name}. Якщо пароль змінився — open_settings, "
+               "там людина введе новий.")
+    if time.monotonic() - _refused.get(name, -REFUSED_FOR) < REFUSED_FOR:
+        raise RuntimeError(refused)
     try:
         sess = login(BASE_URL, user, pwd)
     except BadCredentials as e:
-        raise RuntimeError(f"ПНС не прийняв логін/пароль акаунта {name}: {e}") from e
+        _refused[name] = time.monotonic()
+        raise RuntimeError(refused) from e
     sess.client.event_hooks["response"].append(_expiry_hook)
     return sess
 
 
 def _run(name: str, fn: Callable[[MoodleSession], T]) -> T:
     """Виконати fn із живою сесією акаунта; протухла → перелогін і ще одна спроба.
-    Кожен акаунт має свій lock, тож різні акаунти працюють паралельно."""
-    with _locks.setdefault(name, threading.Lock()):
-        for attempt in range(2):
+    Замок акаунта тримаємо лише на час входу: сесія одна на всіх, а запити йдуть паралельно."""
+    lock = _locks.setdefault(name, threading.Lock())
+    for attempt in range(2):
+        with lock:
             sess = _sessions.get(name)
             if sess is None:
                 sess = _sessions[name] = _new_session(name)
-            try:
-                return fn(sess)
-            # AjaxError — теж: протухлий sesskey ПНС описує по-різному («сеанс закінчився»,
-            # servicerequireslogin, invalidsesskey), тож свіжа сесія — найпростіша перевірка
-            except (SessionExpired, ajax.AjaxError):
-                if attempt:
-                    raise
-                sess.close()
-                _sessions.pop(name, None)
-        raise AssertionError("unreachable")
+        try:
+            return fn(sess)
+        # AjaxError — теж: протухлий sesskey ПНС описує по-різному («сеанс закінчився»,
+        # servicerequireslogin, invalidsesskey), тож свіжа сесія — найпростіша перевірка
+        except (SessionExpired, ajax.AjaxError):
+            if attempt:
+                raise
+            with lock:                         # сусідній запит міг уже ввійти наново — тоді беремо його сесію
+                if _sessions.get(name) is sess:
+                    _sessions.pop(name)
+    raise AssertionError("unreachable")
 
 
 def _each(account: str, fn: Callable[[MoodleSession], Any]) -> Any:
@@ -378,7 +443,7 @@ def _each(account: str, fn: Callable[[MoodleSession], Any]) -> Any:
         try:
             return name, _run(name, fn), None
         except Exception as e:  # noqa: BLE001 — помилку віддаємо Claude по акаунту
-            return name, None, f"{type(e).__name__}: {e}"
+            return name, None, _explain(e)
 
     results: dict[str, Any] = {}
     errors: dict[str, str] = {}
@@ -431,6 +496,19 @@ def list_accounts() -> list[dict]:
                     "default": name == default,
                     "logged_in": s is not None, "fullname": s.fullname if s else None})
     return out
+
+
+@tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+def open_settings() -> dict:
+    """Відкрити в браузері людини вікно налаштувань pns-mcp: логін і пароль ПНС, ще акаунти, здача
+    робіт, тека курсів, підключені застосунки, самоперевірка. Клич, коли людина хоче щось із цього
+    змінити або ПНС не прийняв пароль. Вводить вона сама; пароля в чаті не проси."""
+    env = {**config.outer_env(), "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8"}
+    quiet = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+    subprocess.Popen([sys.executable, "-m", "pns_mcp.setup"], env=env, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **quiet)
+    return {"opened": True, "next": "Скажи людині, що в браузері відкрилось вікно налаштувань ПНС. Зміни діють "
+                                    "одразу; лише щоб з'явились інструменти для тестів, треба перезапустити застосунок."}
 
 
 @tool(annotations=READ)
@@ -774,12 +852,7 @@ def course_contents(course_id: int, account: str = "") -> Any:
         if sections is None:
             raise RuntimeError("Не вдалось розібрати сторінку курсу (немає доступу чи змінилась верстка)")
         fill_tile_sections(s.client, course_id, sections, r.text)
-        rows = _plain(sections)
-        for sec in rows:          # HTML-копії тексту лише роздувають відповідь
-            sec.pop("summary_html", None)
-            for m in sec["modules"]:
-                m.pop("html", None)
-        return rows
+        return _plain(sections)
     return _each(account, go)
 
 
@@ -792,8 +865,9 @@ def assignment(cmid: int, account: str = "") -> Any:
         parsed = parse_assign_intro(r.text)
         if parsed is None:
             raise RuntimeError("Це не сторінка завдання або немає доступу")
-        text, files, _ = parsed
-        return {"text": text, "files": files, "url": f"{BASE_URL}/mod/assign/view.php?id={cmid}"}
+        text, files = parsed
+        return {"text": text[:12000], "truncated": len(text) > 12000, "files": files,
+                "url": f"{BASE_URL}/mod/assign/view.php?id={cmid}"}
     return _each(account, go)
 
 
@@ -977,12 +1051,11 @@ def submission_status(cmid: int, account: str = "") -> Any:
 def _task_text(s: MoodleSession, cmid: int, intro: str) -> str:
     """Текст умови завдання: вступ + прикріплені файли (pdf/docx/txt, до 5 МБ) — там зазвичай
     і правило назви файлу. Не вдалось — що є."""
-    from pns_mcp.moodle.assign_page import parse_assign_intro
     texts = [intro or ""]
     try:
         page = s.client.get("/mod/assign/view.php", params={"id": cmid})
-        parsed = parse_assign_intro(page.text)
-        for f in (parsed[1] if parsed else [])[:4]:
+        texts[0], files = parse_assign_intro(page.text) or (intro, [])
+        for f in files[:4]:
             ext = Path(f["name"]).suffix.lower()
             if ext not in (".pdf", ".docx", ".txt", ".md", ".pptx"):
                 continue
@@ -995,15 +1068,16 @@ def _task_text(s: MoodleSession, cmid: int, intro: str) -> str:
 
 
 def submit_allowed() -> bool:
-    """Здача вимкнена, поки людина сама не ввімкне PNS_ALLOW_SUBMIT (у .env, майстрі чи
-    налаштуваннях розширення). Перевірка (confirm=False) працює завжди."""
-    return (os.environ.get("PNS_ALLOW_SUBMIT") or "").strip().lower() in ("1", "true", "yes", "так")
+    """Здача вимкнена, поки людина сама не ввімкне PNS_ALLOW_SUBMIT (у вікні налаштувань чи в
+    розширенні Claude Desktop). Перевірка (confirm=False) працює завжди."""
+    return config.flag("PNS_ALLOW_SUBMIT")
 
 
-SUBMIT_OFF = ("Здачу робіт вимкнено, і так задумано: агент не здає нічого, поки ти сам цього не "
-              "ввімкнеш. Увімкнути: у .env рядок PNS_ALLOW_SUBMIT=1 (або майстер uv run pns-mcp-setup; "
-              "у розширенні Claude Desktop — галочка «Дозволити здачу робіт»), потім перезапусти Claude. "
-              "Або здай сам у ПНС за посиланням на завдання.")
+_BUNDLE = config.flag("PNS_BUNDLE")           # запущено як розширення Claude Desktop (.mcpb)
+SUBMIT_OFF = ("Здачу робіт вимкнено, і так задумано: агент не здає нічого, поки людина сама цього не "
+              "ввімкне. Де ввімкнути: " + ("Claude Desktop → Settings → Extensions → ПНС ХНЕУ → «Дозволити здачу "
+                                           "робіт»" if _BUNDLE else "open_settings → «Здача робіт»")
+              + ". Або здати самому в ПНС за посиланням на завдання.")
 
 
 def _journal(entry: dict) -> None:
@@ -1157,17 +1231,16 @@ def submit_assignment(cmid: int, files: list[str], mode: str = "replace", confir
 def quiz_allowed() -> bool:
     """Тести вимкнені, поки людина сама не ввімкне PNS_ALLOW_QUIZ: старт спроби запускає
     таймер і забирає спробу, а завершення не скасувати."""
-    return (os.environ.get("PNS_ALLOW_QUIZ") or "").strip().lower() in ("1", "true", "yes", "так")
+    return config.flag("PNS_ALLOW_QUIZ")
 
 
-QUIZ_OFF = ("Проходження тестів вимкнено, і так задумано: агент не починає тест і не відповідає, поки "
-            "ти сам цього не ввімкнеш. Увімкнути: у .env рядок PNS_ALLOW_QUIZ=1 (або майстер "
-            "uv run pns-mcp-setup; у розширенні Claude Desktop — галочка «Дозволити проходити тести»), "
-            "потім перезапусти Claude. Або пройди тест сам у ПНС за посиланням.")
+QUIZ_OFF = ("Проходження тестів вимкнено, і так задумано: агент не починає тест і не відповідає, поки людина "
+            "сама цього не ввімкне. " + ("У розширенні Claude Desktop цього вмикача немає. " if _BUNDLE else
+                                         "Де ввімкнути: open_settings → «Тести», потім перезапустити застосунок. ")
+            + "Або пройти тест самому в ПНС за посиланням.")
 
-NEED_CONFIRM = ("Людина не дозволяла відправку наперед. Покажи їй таблицю: питання · відповідь · джерело · "
-                "сумнів (quiz_finish без confirm дає doubts) і повтори з confirm=True, user_confirmed=True "
-                "лише після її «відправляй».")
+NEED_CONFIRM = ("Покажи людині таблицю: питання · відповідь · джерело · сумнів (quiz_finish без confirm дає "
+                "doubts) і повтори з confirm=True, user_confirmed=True лише після її «відправляй».")
 
 _browser_attempts: set[int] = set()     # спроби в режимі браузера: сервер їх не відкриває
 
@@ -1355,8 +1428,8 @@ def quiz_start(cmid: int, confirm: bool = False, password: str = "",
                 except Exception:  # noqa: BLE001 — журнал недоступний: оцінку візьмемо з ПНС
                     pass
             info["next"] = (QUIZ_OFF if not quiz_allowed() else reason or (
-                "Це лише інформація. Підготуй матеріали теми, покажи людині warnings, спитай про старт і "
-                "про авто-відправку, потім confirm=True." if info["can_start"] or info["can_continue"] else
+                "Це лише інформація. Підготуй матеріали теми, покажи людині warnings, спитай, чи починати, "
+                "потім confirm=True." if info["can_start"] or info["can_continue"] else
                 "Почати тест зараз не можна — див. messages."))
             return info
         if not quiz_allowed():
@@ -1389,7 +1462,7 @@ def quiz_start(cmid: int, confirm: bool = False, password: str = "",
     return _run(name, go)
 
 
-@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+@tool(QUIZ_ON, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def quiz_attempt(attempt: int, with_images: bool = False, account: str = "") -> dict:
     """Поточний стан спроби (режим «api»): питання, що збережено (saved), що без відповіді (unanswered),
     скільки лишилось часу; знімок в архів. ПНС не змінює. with_images=True — ще раз скачати картинки."""
@@ -1398,7 +1471,7 @@ def quiz_attempt(attempt: int, with_images: bool = False, account: str = "") -> 
     return _run(name, lambda s: _quiz_state(name, s, attempt, 0, with_images))
 
 
-@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+@tool(QUIZ_ON, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
 def quiz_answer(attempt: int, answers: dict[str, Any], account: str = "") -> dict:
     """Зберегти відповіді в спробі (режим «api»; до відправки їх можна міняти).
 
@@ -1466,7 +1539,7 @@ def quiz_answer(attempt: int, answers: dict[str, Any], account: str = "") -> dic
     return _run(name, go)
 
 
-@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+@tool(QUIZ_ON, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def quiz_probe_back(attempt: int, page: int = 1, account: str = "") -> dict:
     """Чи пускає тест на попередні питання (режим «api»). Відкриває сторінку page, потім page-1 —
     лише всередині спроби, зі спроби не виходить. Роби з другої сторінки, після перевірки людиною
@@ -1487,7 +1560,7 @@ def quiz_probe_back(attempt: int, page: int = 1, account: str = "") -> dict:
     return _run(name, go)
 
 
-@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+@tool(QUIZ_ON, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def quiz_record(cmid: int, attempt: int, questions: list[dict], answers: dict[str, Any],
                 can_go_back: bool | None = None, account: str = "") -> dict:
     """Архів спроби в режимі «browser»: агент передає те, що прочитав і обрав у панелі браузера.
@@ -1525,12 +1598,12 @@ def quiz_record(cmid: int, attempt: int, questions: list[dict], answers: dict[st
     return _run(name, go)
 
 
-@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
+@tool(QUIZ_ON, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True))
 def quiz_finish(attempt: int, confirm: bool = False, user_confirmed: bool = False, account: str = "") -> dict:
     """Завершити спробу (режим «api», «Відправити все та завершити»).
 
     confirm=False — підсумок: стан питань, що без відповіді, скільки часу, doubts (сумніви з
-    припущеннями), чи дозволена авто-відправка. ПНС не змінюється.
+    припущеннями). ПНС не змінюється.
     confirm=True — відправити (НЕЗВОРОТНО), і лише разом з user_confirmed=True: людина переглянула
     відповіді й сказала «відправляй». Авто-відправки без перегляду немає — тест оцінюється.
     Після відправки: оцінка з огляду, мобільного API або з різниці журналу оцінок; усе — в архів."""
@@ -1572,7 +1645,7 @@ def quiz_finish(attempt: int, confirm: bool = False, user_confirmed: bool = Fals
     return _run(name, go)
 
 
-@tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+@tool(QUIZ_ON, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
 def quiz_history(cmid: int, account: str = "") -> dict:
     """Архів тесту: усі спроби з оцінками (дотягує оцінку, якщо ПНС показав її пізніше — з огляду,
     мобільного API чи різниці журналу оцінок), по кожному питанню — найкраща відома відповідь і чи
@@ -1685,19 +1758,22 @@ my_semester — поточні бали й форма контролю; tech_car
 найбільше балів за найменше часу. Бали з кабінету — «станом на» дату, скажи її."""
 
 
-@mcp.prompt(name="take_quiz", title="📝 Пройти тест")
 def p_quiz(subject: str, quiz: str = "") -> str:
     """Тест у ПНС: підготувати матеріали теми, пройти, перевірити з тобою й відправити."""
     which = f"«{quiz}»" if quiz else "найближчий незданий тест (за todo)"
     return f"""Предмет «{subject}», тест: {which}. Дій за скілом pns-quiz, якщо він є.
 1. Знайди course_id (my_semester) і cmid тесту; quiz_start(cmid) без confirm — покажи мені warnings.
 2. ДО старту прочитай матеріали теми (лекції тієї ж теми) і архів минулих спроб (quiz_history).
-3. Спитай мене одним повідомленням: інструментами чи кліками в браузері; почати; чи можна відправити
-   без моєї перевірки. Без мого «так» не починай.
+3. Спитай мене одним повідомленням: інструментами чи кліками в браузері і чи починати. Без мого
+   «так» не починай.
 4. Перше питання — окремо, я перевіряю; потім перевір, чи можна повернутись назад.
 5. Кожна відповідь — з впевненістю й джерелом. Де не знаєш — скажи прямо і яке припущення робиш.
-6. Перед відправкою (якщо я не дозволив наперед) — таблиця відповідей і чекай «відправляй».
+6. Перед відправкою — таблиця відповідей і чекай моє «відправляй».
 7. Після — оцінка й таблиця: питання · відповідь · звідки · сумнів."""
+
+
+if QUIZ_ON:
+    mcp.prompt(name="take_quiz", title="📝 Пройти тест")(p_quiz)
 
 
 # Опис параметра account — у кінець опису кожного читаючого інструмента, що його приймає

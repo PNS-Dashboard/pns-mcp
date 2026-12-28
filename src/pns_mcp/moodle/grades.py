@@ -199,23 +199,6 @@ def is_total_row(name: str) -> bool:
     return any(m in (name or "").lower() for m in _SERVICE_MARKERS)
 
 
-_EXAM_RE = re.compile(r"іспит|екзамен|экзамен", re.IGNORECASE)
-
-
-def has_exam(items: list[GradeItem]) -> bool:
-    """Курс має видимий екзаменаційний елемент (категорія «Іспит/Екзамен»).
-
-    Надійний позитивний сигнал, що це екзаменаційний курс. Відсутність — НЕ гарантія
-    заліку (екзамен може бути прихований), тому передбачено ручне перевизначення.
-    """
-    return any(_EXAM_RE.search(it.name or "") for it in items)
-
-
-def _is_grade_total(name: str) -> bool:
-    """Саме рядок підсумкового балу курсу (для course_total)."""
-    return any(m in (name or "").lower() for m in _TOTAL_MARKERS)
-
-
 def _agg(it: GradeItem) -> tuple[float, str]:
     return it.grade, _strip_ects(it.grade_raw.strip())
 

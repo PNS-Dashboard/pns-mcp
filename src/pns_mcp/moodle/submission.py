@@ -82,12 +82,12 @@ def status(client: httpx.Client, cmid: int) -> dict:
         btn = form.select_one('button, input[type="submit"]')
         if act and act.get("value") in ("editsubmission", "submit"):
             actions.append({"action": act["value"], "label": btn.get_text(" ", strip=True) if btn else ""})
-    parsed = parse_assign_intro(r.text)
+    rules, task_files = parse_assign_intro(r.text) or ("", [])
     return {
         "cmid": cmid,
         "name": title.get_text(" ", strip=True) if title else "",
-        "rules": parsed[0] if parsed else "",
-        "task_files": [f["name"] for f in parsed[1]] if parsed else [],
+        "rules": rules if len(rules) <= 600 else rules[:600] + "… (повністю — assignment)",
+        "task_files": [f["name"] for f in task_files],
         "status": rows,
         "submitted_files": files,
         "can_edit": any(a["action"] == "editsubmission" for a in actions),

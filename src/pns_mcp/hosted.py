@@ -6,8 +6,9 @@
 і HOSTED_ACCOUNT прив'язує до нього весь виклик. Параметр account інструментів тут
 нічого не важить.
 
-Що прибрано: усе, що читає чи пише диск машини, на якій крутиться сервер (синк курсу,
-скачування, здача файлів «з комп'ютера»): на чужому сервері це був би чужий диск.
+Що прибрано: усе, що щось змінює (здача, тести, запис файлів), і те, що працює з диском машини,
+на якій крутиться сервер: на чужому сервері це був би чужий диск. Новий інструмент сюди сам не
+потрапить, поки не позначений як READ.
 
     app = hosted.build(provider=..., issuer_url=..., resource_url=..., credentials=...)
     starlette_app = app.streamable_http_app()     # /mcp + /authorize /token /register ...
@@ -26,12 +27,13 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from pns_mcp import server
 
-# інструменти, яким потрібен диск людини або кілька акаунтів
-LOCAL_ONLY = {"list_accounts", "sync_course", "read_course_file", "download_files", "submit_assignment"}
+# лише читають, але мають сенс тільки на комп'ютері людини
+LOCAL_ONLY = {"list_accounts", "read_course_file", "open_settings"}
+LOCAL_PROMPTS = {"do_lab", "take_quiz"}      # тримаються на sync_course і quiz_*
 
 NOTE = """\
 Це підключення через інтернет: доступу до диска людини тут немає, тож sync_course,
-read_course_file, download_files і submit_assignment недоступні. Умови робіт читай через
+read_course_file, download_files, submit_assignment і open_settings недоступні. Умови робіт читай через
 assignment і course_overview, тех. карти — tech_card. Здати роботу людина може сама в ПНС
 (дай посилання на завдання) або через локальний pns-mcp, де кожна здача — лише після її «так».
 
@@ -44,15 +46,11 @@ def _register(key: str, username: str, password: str) -> None:
     """Акаунт у таблиці сервера; змінився пароль — стара сесія й токен WS більше не годяться."""
     if server._ACCOUNTS.get(key) != (username, password):
         server._ACCOUNTS[key] = (username, password)
-        server._sessions.pop(key, None)
-        ws = server._ws_clients.pop(key, None)
-        if ws:
-            ws.close()
+        server.drop_account(key)
 
 
 def _bind(fn: Callable[..., Any], credentials: Credentials) -> Callable[..., Any]:
-    """Синхронний інструмент → async: акаунт з токена, сама робота — у потоці, щоб
-    скрейп ПНС на кілька секунд не зупиняв event loop застосунку, що хостить."""
+    """Акаунт — з токена; далі звичайний інструмент (у свій потік він іде сам, див. server.tool)."""
     @functools.wraps(fn)
     async def run(**kwargs: Any) -> Any:
         token = get_access_token()
@@ -60,11 +58,11 @@ def _bind(fn: Callable[..., Any], credentials: Credentials) -> Callable[..., Any
             raise PermissionError("Підключення без входу — перепідключи конектор")
         key, username, password = await anyio.to_thread.run_sync(credentials, token)
         _register(key, username, password)
-
-        def call() -> Any:
-            server.HOSTED_ACCOUNT.set(key)
-            return fn(**kwargs)
-        return await anyio.to_thread.run_sync(call)
+        mark = server.HOSTED_ACCOUNT.set(key)      # потік інструмента успадкує контекст
+        try:
+            return await fn(**kwargs)
+        finally:
+            server.HOSTED_ACCOUNT.reset(mark)
     return run
 
 
@@ -94,11 +92,10 @@ def build(*, provider: Any, issuer_url: str, resource_url: str, credentials: Cre
             allowed_origins=[f"https://{h}" for h in hosts] + CLIENT_ORIGINS + (extra_origins or [])),
     )
     for name, tool in server.mcp._tool_manager._tools.items():
-        if name in LOCAL_ONLY:
+        if name in LOCAL_ONLY or not (tool.annotations and tool.annotations.readOnlyHint):
             continue
-        app._tool_manager._tools[name] = tool.model_copy(update={"fn": _bind(tool.fn, credentials),
-                                                                 "is_async": True})
+        app._tool_manager._tools[name] = tool.model_copy(update={"fn": _bind(tool.fn, credentials)})
     for name, prompt in server.mcp._prompt_manager._prompts.items():
-        if name != "do_lab":                      # do_lab тримається на sync_course — диск людини
+        if name not in LOCAL_PROMPTS:
             app._prompt_manager._prompts[name] = prompt
     return app

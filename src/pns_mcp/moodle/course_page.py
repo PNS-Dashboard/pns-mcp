@@ -1,14 +1,11 @@
 """Сторінка курсу ПНС (/course/view.php) → секції й модулі.
 
-Лише структура: назви, типи, посилання, обмеження. Текст label і опис секції — плейн-текстом
-(підрахунки, фолбек) і окремо HTML, що пройшов білий список sanitize_html (лише його фронт
-рендерить як HTML)."""
+Лише структура: назви, типи, посилання, обмеження; текст label і опис секції — без розмітки."""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
 
-from pns_mcp.moodle.rich_text import sanitize_html
 from pns_mcp.moodle.soup import main_soup
 
 KIND = {
@@ -34,7 +31,6 @@ class PageModule:
     text: str = ""
     access: str = "ok"          # ok | group | date | hidden | other
     access_text: str = ""
-    html: str = ""              # лише для kind == "text": санітизований вміст label
 
 
 @dataclass
@@ -43,17 +39,12 @@ class PageSection:
     name: str
     current: bool = False
     summary: str = ""
-    summary_html: str = ""
     optional: bool = False
     modules: list[PageModule] = field(default_factory=list)
 
 
 def _text(el, limit: int) -> str:
     return _SPACE.sub(" ", el.get_text(" ", strip=True))[:limit] if el else ""
-
-
-def _rich(el) -> str:
-    return sanitize_html(el.decode_contents()) if el else ""
 
 
 def _access(li) -> tuple[str, str]:
@@ -89,15 +80,13 @@ def _module(li) -> PageModule | None:
     kind = KIND.get(mtype, "material")
     body = (li.select_one(".contentwithoutlink, .no-overflow") or li) if kind == "text" else None
     text = _text(body, 600)
-    html = _rich(body)
     if kind == "text" and not name:
         name = text[:80]
     url = (link.get("href") or "").replace("&amp;", "&") if link else ""
     if not url.startswith("https://pns.hneu.edu.ua/"):   # чужий домен у href — не довіряємо
         url = ""
     return PageModule(id=int(m.group(1)), type=mtype, kind=kind, name=name,
-                      url=url, file=file, text=text, access=access, access_text=access_text,
-                      html=html)
+                      url=url, file=file, text=text, access=access, access_text=access_text)
 
 
 def parse_course_page(html: str) -> list[PageSection] | None:
@@ -115,7 +104,7 @@ def parse_course_page(html: str) -> list[PageSection] | None:
         mods = [x for x in (_module(a) for a in li.select("li.activity")) if x]
         summary = li.select_one(".summary")
         out.append(PageSection(num=num, name=name, current="current" in li.get("class", []),
-                               summary=_text(summary, 400), summary_html=_rich(summary),
+                               summary=_text(summary, 400),
                                optional=bool(_OPTIONAL.search(name)), modules=mods))
     return out
 
@@ -145,4 +134,4 @@ def fill_tile_sections(client, course_id: int, sections: list[PageSection], html
         if s.name == f"Секція {s.num}" and one.name != s.name:
             s.name = one.name
         if not s.summary:
-            s.summary, s.summary_html = one.summary, one.summary_html
+            s.summary = one.summary

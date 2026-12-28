@@ -104,53 +104,6 @@ def login(base_url: str, username: str, password: str) -> MoodleSession:
                          username=username)
 
 
-# TLD — саме ЛІТЕРИ (>=2). Інакше регулярка ловила версії бібліотек із HTML як пошту:
-# "mathjax@2.7.8", "select2@4.0.13" — і код підтвердження «надсилався» на mathjax@2.7.8.
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
-# Корпоративні домени ХНЕУ — лише на них можна слати код, коли поля профілю не видно.
-CORP_DOMAINS = ("hneu.net", "hneu.edu.ua")
-
-
-def is_corp_email(value: str) -> bool:
-    """Рядок — справжня адреса на корпоративному домені ХНЕУ?
-
-    Домен звіряємо ТОЧНО (частина після останньої «@»), а не суфіксом усього рядка:
-    v.endswith(("hneu.net", "hneu.edu.ua")) вважав своїми й attacker@evilhneu.net, і
-    x@nothneu.edu.ua — класична пастка suffix-перевірки. Тут це не експлуатувалось
-    (єдиний виклик стоїть ПІСЛЯ успішного входу в ПНС, тобто акаунт уже свій), але
-    функція не має залежати від того, звідки її покличуть наступного разу.
-    """
-    v = (value or "").strip().lower()
-    if not _EMAIL_RE.fullmatch(v):
-        return False
-    return v.rsplit("@", 1)[-1] in CORP_DOMAINS
-
-
-def fetch_email(sess: "MoodleSession") -> str | None:
-    """Корпоративна пошта акаунта зі сторінки редагування профілю.
-
-    Беремо значення поля email (input name=email) або перший @hneu-адрес.
-    """
-    r = sess.client.get("/user/edit.php", params={"id": sess.userid})
-    if r.status_code != 200:
-        return None
-    soup = BeautifulSoup(r.text, "lxml")
-    field = soup.find("input", attrs={"name": "email"})
-    if field and field.get("value"):
-        val = field["value"].strip()
-        if _EMAIL_RE.fullmatch(val):     # поле профілю авторитетне, домен будь-який
-            return val
-    # Фолбек — лише корпоративні адреси з тексту сторінки. Раніше тут стояло
-    # `... or "@" in e`, а це ЗАВЖДИ істина (кожен збіг містить @), тож перевірка домену
-    # була мертвою і поверталось просто перше, що знайшлось у HTML: версія MathJax або
-    # службова пошта самого Moodle (moodlehneu@gmail.com) — тобто код підтвердження міг
-    # піти чужій людині.
-    for e in _EMAIL_RE.findall(r.text):
-        if is_corp_email(e):     # точний домен, не суфікс — див. коментар у is_corp_email
-            return e
-    return None
-
-
 def _find(pattern: re.Pattern[str], text: str) -> str | None:
     m = pattern.search(text)
     return m.group(1) if m else None

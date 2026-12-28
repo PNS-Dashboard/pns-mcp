@@ -9,8 +9,6 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 
@@ -18,28 +16,6 @@ from pns_mcp.moodle.auth import MoodleSession
 from pns_mcp.moodle.soup import main_soup
 
 log = logging.getLogger("pns.parse")
-
-# скорочення укр. місяців (родовий відмінок), перші 3 літери
-_MONTHS_UK = {"січ": 1, "лют": 2, "бер": 3, "кві": 4, "тра": 5, "чер": 6,
-              "лип": 7, "сер": 8, "вер": 9, "жов": 10, "лис": 11, "гру": 12}
-_KYIV = ZoneInfo("Europe/Kyiv")
-_DT_RE = re.compile(r"(\d{1,2})\s+([а-яіїєґ]{3,})\s+(\d{4})\D+(\d{1,2}):(\d{2})")
-
-
-def parse_session_dt(date_text: str) -> datetime | None:
-    """'чт 7 тра 2026 15:50PM' → datetime (UTC). Час сайту — за Києвом."""
-    m = _DT_RE.search(date_text.lower())
-    if not m:
-        return None
-    day, mon_s, year, hh, mm = m.groups()
-    month = _MONTHS_UK.get(mon_s[:3])
-    if not month:
-        return None
-    try:
-        local = datetime(int(year), month, int(day), int(hh), int(mm), tzinfo=_KYIV)
-        return local.astimezone(timezone.utc)
-    except ValueError:
-        return None
 
 _CMID_RE = re.compile(r"/mod/attendance/view\.php\?id=(\d+)")
 _SESSID_RE = re.compile(r"attendance\.php\?sessid=(\d+)")
@@ -90,11 +66,6 @@ def get_attendance_modules(sess: MoodleSession, course_id: int) -> list[tuple[in
         seen.add(cmid)
         out.append((cmid, _module_label(a.get_text(" ", strip=True))))
     return out
-
-
-def get_attendance_cmids(sess: MoodleSession, course_id: int) -> list[int]:
-    """cmid усіх модулів посещаемости в курсі."""
-    return [cmid for cmid, _ in get_attendance_modules(sess, course_id)]
 
 
 _INT_RE = re.compile(r"-?\d+")
@@ -211,26 +182,10 @@ def get_module_data(sess: MoodleSession, cmid: int) -> tuple[list[AttSession], d
     return _parse_sessions(soup), parse_summary(soup)
 
 
-def get_sessions(sess: MoodleSession, cmid: int) -> list[AttSession]:
-    return get_module_data(sess, cmid)[0]
-
-
-# (userid, курс) → [(cmid, назва)] з останнього запиту індексу. Повний синк перечитує
-# індекс щоразу; частий прохід самовідмітки (cached=True) бере звідси. Список модулів
-# курсу майже не змінюється, а індекс щохвилини по кожному курсу — третина часу
-# проходу (прод, 13.10.2026: 73 с із 237). Свіжість — один повний синк.
-_MODULES: dict[tuple[int, int], list[tuple[int, str]]] = {}
-
-
-def get_course_modules(sess: MoodleSession, course_id: int,
-                       cached: bool = False) -> list[tuple[int, list[AttSession], dict]]:
+def get_course_modules(sess: MoodleSession, course_id: int) -> list[tuple[int, list[AttSession], dict]]:
     """(cmid, сесії, зведення) по кожному модулю посещаемости курсу."""
     out: list[tuple[int, list[AttSession], dict]] = []
-    key = (sess.userid, course_id)
-    modules = _MODULES.get(key) if cached else None
-    if modules is None:
-        modules = _MODULES[key] = get_attendance_modules(sess, course_id)
-    for cmid, label in modules:
+    for cmid, label in get_attendance_modules(sess, course_id):
         sessions, summary = get_module_data(sess, cmid)
         for s in sessions:
             s.cmid = cmid
@@ -246,11 +201,6 @@ def course_stats(modules: list[tuple[int, list[AttSession], dict]]) -> dict:
         for k in agg:
             agg[k] += sm.get(k, 0)
     return agg
-
-
-def get_course_attendance(sess: MoodleSession, course_id: int) -> list[AttSession]:
-    """Усі сесії всіх модулів посещаемості курсу (для деталей курсу)."""
-    return [s for _, sessions, _ in get_course_modules(sess, course_id) for s in sessions]
 
 
 # ── підсумок заняття: присутній / пропуск — незалежно від того, як викладач назвав статус

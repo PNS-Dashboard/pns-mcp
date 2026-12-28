@@ -1,11 +1,12 @@
-"""Зібрати розширення Claude Desktop: dist/pns-mcp-<версія>.mcpb.
+"""Зібрати розширення Claude Desktop: dist/pns-mcp.mcpb.
 
     uv run python scripts/build_mcpb.py
 
 Тип "uv" (маніфест 0.4): Python і залежності ставить сам Claude Desktop, людині не треба
 ні терміналу, ні git — лише двічі клацнути файл і ввести логін і пароль ПНС у вікні.
-Проходження тестів ПНС у розширення не винесено: вмикається лише PNS_ALLOW_QUIZ у .env
-локальної установки.
+Версії Python і бібліотек — рівно ті, з якими пройшли тести (.python-version, uv.lock).
+Проходження тестів ПНС у розширення не винесено: вмикається лише у вікні налаштувань
+встановленої програми.
 Пакує офіційна утиліта `@anthropic-ai/mcpb` (через npx), вона ж перевіряє маніфест.
 """
 from __future__ import annotations
@@ -95,16 +96,19 @@ def main() -> int:
     (STAGE / "pyproject.toml").write_text(
         f'[project]\nname = "pns-mcp-bundle"\nversion = "{meta["version"]}"\n'
         f'requires-python = "{meta["requires-python"]}"\ndependencies = [\n{deps}\n]\n', encoding="utf-8")
+    shutil.copy(ROOT / ".python-version", STAGE / ".python-version")
+    shutil.copy(ROOT / "uv.lock", STAGE / "uv.lock")            # звідси uv бере версії, а зайве викине
+    subprocess.run([shutil.which("uv") or "uv", "lock", "--quiet", "--directory", str(STAGE)], check=True)
     (STAGE / "manifest.json").write_text(
         json.dumps(manifest(meta["version"], meta["description"]), ensure_ascii=False, indent=2), encoding="utf-8")
-    target = OUT / f"pns-mcp-{meta['version']}.mcpb"
+    target = OUT / "pns-mcp.mcpb"                                # без версії: посилання на останній реліз не міняється
     npx = shutil.which("npx") or "npx"
     for args in (["validate", str(STAGE / "manifest.json")], ["pack", str(STAGE), str(target)]):
         r = subprocess.run([npx, "-y", MCPB, *args], capture_output=True, text=True)
         print((r.stdout + r.stderr).strip())
         if r.returncode != 0:
             return r.returncode
-    print(f"\n✅ {target.relative_to(ROOT)} — кидай людям, ставиться подвійним кліком у Claude Desktop")
+    print(f"\nГотово: {target.relative_to(ROOT)}, версія {meta['version']}. Ставиться подвійним кліком у Claude Desktop.")
     return 0
 
 

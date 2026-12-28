@@ -162,11 +162,10 @@ def test_summary_and_finish():
 def test_quiz_off_by_default(monkeypatch):
     monkeypatch.delenv("PNS_ALLOW_QUIZ", raising=False)
     assert not server.quiz_allowed()
+    # вимкнено — агент бачить лише quiz_start (спроби, час, термін); з дозволом решту перевіряє scripts/smoke.py
+    assert {t.name for t in server.mcp._tool_manager.list_tools() if "quiz" in t.name} == {"quiz_start"}
     monkeypatch.setenv("PNS_ALLOW_QUIZ", "1")
     assert server.quiz_allowed()
-    tools = {t.name for t in server.mcp._tool_manager.list_tools()}
-    assert {"quiz_start", "quiz_attempt", "quiz_answer", "quiz_finish", "quiz_probe_back",
-            "quiz_record", "quiz_history"} <= tools
 
 
 # ── етап 2: огляд, «назад», налаштування, згода на відправку ──────────────────
@@ -272,14 +271,14 @@ def test_finish_needs_user_confirmation(monkeypatch):
     assert "auto_submit" not in preview and "відправляй" in preview["next"]
     assert preview["doubts"][0]["number"] == "3"                 # сумнів із припущенням — людині
     assert preview["unanswered"] == ["2"]
-    with pytest.raises(PermissionError, match="не дозволяла"):
+    with pytest.raises(PermissionError, match="відправляй"):
         server.quiz_finish(1936608, confirm=True)
 
 
 def test_old_auto_submit_archive_does_not_skip_review(monkeypatch):
     """Архіви старих спроб могли мати auto_submit=True — відправки без перегляду це не вмикає."""
     _offline_server(monkeypatch, {"auto_submit": True, "questions": {}})
-    with pytest.raises(PermissionError, match="не дозволяла"):
+    with pytest.raises(PermissionError, match="відправляй"):
         server.quiz_finish(1936608, confirm=True)
 
 

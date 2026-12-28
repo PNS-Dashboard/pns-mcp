@@ -128,28 +128,6 @@ def test_study_weeks():
     assert semester.study_weeks(now, None)["current_week"] == 12   # без кабінету — від 1 вересня
 
 
-def test_setup_merge_json_keeps_other_servers(tmp_path):
-    import json
-    from pns_mcp import setup
-    cfg = tmp_path / "c.json"
-    cfg.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}}, "theme": "dark"}))
-    setup.merge_json(cfg, "mcpServers", {"command": "uv", "args": ["run"]})
-    d = json.loads(cfg.read_text())
-    assert d["theme"] == "dark" and set(d["mcpServers"]) == {"other", "pns"}
-    assert (tmp_path / "c.json.bak").exists()
-
-
-def test_setup_write_creds(tmp_path, monkeypatch):
-    from pns_mcp import setup
-    monkeypatch.setattr(setup, "ENV", tmp_path / ".env")
-    monkeypatch.setattr(setup, "PROJECT", tmp_path)
-    (tmp_path / ".env.example").write_text("# коментар\nPNS_USERNAME=\nPNS_PASSWORD=\n# PNS_MAX_PARALLEL=5\n",
-                                           encoding="utf-8")
-    setup.write_creds("123", "p@ss")
-    assert setup.read_env() == {"PNS_USERNAME": "123", "PNS_PASSWORD": "p@ss"}
-    assert "# PNS_MAX_PARALLEL=5" in (tmp_path / ".env").read_text(encoding="utf-8")
-
-
 def test_agent_files_written_and_user_edits_kept(tmp_path):
     rules = sync.agent_rules("Веб-програмування", 9720)
     assert "course_id = 9720" in rules and "pns-dashboard.com" in rules and "account=" not in rules
@@ -161,27 +139,6 @@ def test_agent_files_written_and_user_edits_kept(tmp_path):
     sync._write_agent_files(tmp_path, rules + "нове")
     assert read("AGENTS.md") == "мої правила"                                # переписане людиною — не чіпаємо
     assert read("CLAUDE.md").endswith("нове")
-
-
-def test_setup_set_env_keeps_other_keys(tmp_path, monkeypatch):
-    from pns_mcp import setup
-    monkeypatch.setattr(setup, "ENV", tmp_path / ".env")
-    (tmp_path / ".env").write_text("PNS_USERNAME=1\nPNS_PASSWORD=a\n")
-    setup.set_env({"PNS_USERNAME__KATYA": "2", "PNS_PASSWORD__KATYA": "b", "PNS_ALIASES__KATYA": "Катя"})
-    assert setup.read_env() == {"PNS_USERNAME": "1", "PNS_PASSWORD": "a", "PNS_USERNAME__KATYA": "2",
-                                "PNS_PASSWORD__KATYA": "b", "PNS_ALIASES__KATYA": "Катя"}
-
-
-def test_desktop_configs_finds_store_version(tmp_path, monkeypatch):
-    from pns_mcp import setup
-    monkeypatch.setattr(setup, "SYSTEM", "Windows")
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
-    store = tmp_path / "Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude"
-    store.mkdir(parents=True)
-    monkeypatch.setitem(setup.JSON_CLIENTS, "desktop", ("Claude Desktop", tmp_path / "Roaming/Claude/c.json", "mcpServers"))
-    assert setup.desktop_configs() == [store / "claude_desktop_config.json"]   # стандартної теки немає
-    (tmp_path / "Roaming/Claude").mkdir(parents=True)
-    assert len(setup.desktop_configs()) == 2                                    # є обидві — пишемо в обидві
 
 
 def test_course_check_diagnose_and_candidates():
@@ -345,3 +302,14 @@ def test_points_parse_label_below_and_unlabeled_total():
                     "Есе | 5 | 5\nКомпетентнісно-орієнтоване завдання | 10 | 10 | 10 | 30\nКР | 15 | 15\nЗалік\n"
                     "Підсумковий контроль | 0 | 5 | 15 | 5 | 5 | 5 | 5 | 5 | 10 | 5 | 100\n")
     assert sum(a["total"] for a in points.parse_card(zalik)) == 100
+
+
+def test_assignment_text_is_not_cut_and_keeps_its_points():
+    from pns_mcp.moodle.assign_page import parse_assign_intro
+    points = "".join(f"<li>Пункт {i}: зробити щось докладно описане</li>" for i in range(1, 41))
+    text, files = parse_assign_intro(
+        f'<div id="intro"><div class="no-overflow"><p>Мета&nbsp;роботи</p><ul>{points}</ul></div>'
+        '<a href="https://pns.hneu.edu.ua/pluginfile.php/1/ЛР6.pdf">ЛР6.pdf</a></div>')
+    assert text.startswith("Мета роботи\n") and "• Пункт 40:" in text and len(text) > 1500
+    assert [f["name"] for f in files] == ["ЛР6.pdf"]
+    assert parse_assign_intro('<div id="intro"></div>') == ("", []) and parse_assign_intro("<h2>Вхід</h2>") is None

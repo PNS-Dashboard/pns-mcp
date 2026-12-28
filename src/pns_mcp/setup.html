@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Налаштування ПНС</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231c191c'/%3E%3Crect x='11.5' y='11.5' width='14' height='14' rx='3.6' fill='%238a7245'/%3E%3Crect x='7' y='7' width='14' height='14' rx='3.6' fill='%23c9a86a'/%3E%3C/svg%3E">
+<style nonce="{{nonce}}">
+:root {
+  color-scheme: light dark;
+  --bg: #faf9f6; --field: #fff; --text: #1f1b1f; --muted: #6a625b; --line: #ded7cd; --edge: #948a7d;
+  --accent: #c9a86a; --accent-text: #78592a; --button: #1f1b1f; --button-text: #faf7f1; --error: #a02f22;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171417; --field: #1f1b1f; --text: #ece6dc; --muted: #a79f93; --line: #393239; --edge: #7d746b;
+    --accent-text: #d6b87c; --button: #c9a86a; --button-text: #171417; --error: #f0968a;
+  }
+}
+* { box-sizing: border-box; }
+::selection { background: var(--accent); color: #171417; }
+body {
+  margin: 0; background: var(--bg); color: var(--text); accent-color: var(--accent); caret-color: var(--accent-text);
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+main { max-width: 680px; margin: 0 auto; padding: 48px 24px 64px; }
+[hidden] { display: none !important; }
+
+h1, h2, p, ul, ol { margin: 0; padding: 0; }
+h1 { font-size: 28px; line-height: 1.2; font-weight: 650; letter-spacing: -0.015em; text-wrap: balance; }
+h2 { font-size: 18px; line-height: 1.35; font-weight: 600; }
+ul { list-style: none; }
+h2:focus { outline: none; }
+a { color: var(--accent-text); text-underline-offset: 3px; }
+.muted { color: var(--muted); }
+.small { font-size: 14px; }
+
+header { display: grid; grid-template-columns: 44px 1fr; column-gap: 20px; padding-bottom: 32px; }
+header svg { width: 44px; height: 44px; overflow: visible; }
+header svg rect:first-child { stroke: var(--line); stroke-width: .7; }
+header p { margin-top: 8px; color: var(--muted); }
+
+section { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 20px; padding: 28px 0 32px; border-top: 1px solid var(--line); }
+section > .n { font-size: 18px; line-height: 1.35; font-weight: 600; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+section > .n svg { width: 20px; height: 20px; vertical-align: -3px; }
+section .lead { margin-top: 4px; color: var(--muted); }
+section.wait :is(.n, h2, .title, .ask li) { color: var(--muted); }   /* черга ще не дійшла: тихіше, але читається */
+
+label.field { display: block; margin-top: 16px; }
+label.field > span { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 500; }
+input[type=text], input[type=password] {
+  width: 100%; height: 44px; padding: 0 12px; font: inherit; color: var(--text);
+  background: var(--field); border: 1px solid var(--edge); border-radius: 4px;
+}
+input::placeholder { color: var(--muted); opacity: 1; }
+:is(input, button, summary, a):focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.with-button { position: relative; }
+.with-button input { padding-right: 108px; }
+.with-button button { position: absolute; right: 4px; bottom: 0; height: 44px; padding: 0 10px; }
+
+button { font: inherit; font-size: 15px; font-weight: 500; color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; border-radius: 4px; }
+button.solid { height: 44px; padding: 0 20px; background: var(--button); color: var(--button-text); }
+button.line { height: 36px; padding: 0 14px; border: 1px solid var(--edge); white-space: nowrap; }
+button.text { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; min-height: 28px; }
+button:disabled { cursor: default; opacity: .55; }
+@media (hover: hover) {
+  button.solid:not(:disabled):hover { opacity: .88; }
+  button.line:not(:disabled):hover { border-color: var(--accent); }
+  button.text:not(:disabled):hover, a:hover { text-decoration-thickness: 2px; }
+}
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 20px; }
+
+.note { margin-top: 12px; font-size: 14px; color: var(--muted); }
+.note.error { color: var(--error); }
+.note:empty { display: none; }
+
+.rows > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+.rows > li:first-child { border-top: 0; }
+.rows { margin-top: 8px; }
+.rows .title { font-weight: 500; }
+.rows .title svg { width: 16px; height: 16px; margin-right: 6px; vertical-align: -2px; color: var(--accent-text); }
+.rows .about { grid-column: 1; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+.rows .about.error { color: var(--error); }
+.rows .side { grid-column: 2; grid-row: 1; }
+.rows .title:has(+ .about) ~ .side { grid-row: 1 / span 2; }
+.rows .wide { grid-column: 1 / -1; }
+
+pre { margin: 12px 0 0; padding: 14px; font: 13px/1.55 ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--field); border: 1px solid var(--line); border-radius: 4px; }
+
+.ask { margin-top: 12px; }
+.ask li { padding: 5px 0; }
+.answer { margin-top: 16px; padding: 4px 18px 16px; background: var(--field); border: 1px solid var(--line); border-radius: 4px; font-size: 15px; }
+.answer h3 { margin: 14px 0 4px; font-size: 15px; font-weight: 600; }
+.answer p { margin: 4px 0; }
+.answer ul + p { margin-top: 14px; }
+.answer li { margin: 4px 0 4px 18px; list-style: disc; }
+.answer li::marker { color: var(--accent); }
+
+details { border-top: 1px solid var(--line); }
+details:first-of-type { margin-top: 12px; }
+summary { display: flex; align-items: center; gap: 16px; padding: 14px 0; cursor: pointer; list-style: none; border-radius: 4px; }
+summary::-webkit-details-marker { display: none; }
+summary b { font-weight: 500; flex: 1; }
+summary svg { width: 14px; height: 14px; color: var(--muted); transition: rotate .18s cubic-bezier(.2, .8, .2, 1); }
+details[open] summary svg { rotate: 180deg; }
+details > div { padding: 0 0 20px; }
+
+.switch { display: flex; gap: 16px; align-items: center; margin-top: 14px; cursor: pointer; font-weight: 500; }
+.switch input { appearance: none; flex: none; width: 44px; height: 24px; margin: 0; border: 1px solid var(--edge); border-radius: 4px; background: var(--field); cursor: pointer; transition: background-color .18s; }
+.switch input::before { content: ""; display: block; width: 18px; height: 18px; margin: 2px; border-radius: 2px; background: var(--muted); transition: translate .18s cubic-bezier(.2, .8, .2, 1), background-color .18s; }
+.switch input:checked { background: var(--accent); border-color: var(--accent-text); }
+.switch input:checked::before { translate: 20px 0; background: #171417; }
+.switch input:disabled { opacity: .5; cursor: default; }
+
+footer { padding-top: 24px; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+#closed { position: sticky; top: 0; z-index: 1; padding: 14px 24px; background: var(--button); color: var(--button-text); text-align: center; }
+
+@media (max-width: 560px) {
+  main { padding-top: 28px; }
+  header, section { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
+  h1 { font-size: 25px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="closed" role="alert" hidden>Це вікно вже не працює. Щоб відкрити нове, скажи агенту «відкрий налаштування ПНС» або запусти встановлення ще раз.</div>
+<main>
+  <header>
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#1c191c"/><rect x="11.5" y="11.5" width="14" height="14" rx="3.6" fill="#8a7245"/><rect x="7" y="7" width="14" height="14" rx="3.6" fill="#c9a86a"/></svg>
+    <div>
+      <h1 id="title">Підключи ПНС до свого ШІ</h1>
+      <p id="intro">Увійди в ПНС і вибери застосунок. Більше нічого налаштовувати не треба.</p>
+    </div>
+  </header>
+
+  <section id="login" aria-labelledby="login-h">
+    <div class="n" aria-hidden="true">1</div>
+    <div>
+      <h2 id="login-h">Вхід у ПНС</h2>
+      <div id="me" hidden>
+        <p class="lead" id="who" role="status"></p>
+        <div class="actions"><button class="text" id="change">Змінити логін чи пароль</button><button class="text" id="logout">Вийти</button></div>
+      </div>
+      <p class="lead" id="locked" hidden></p>
+      <form id="form" hidden novalidate>
+        <p class="lead">Логін і пароль ті самі, що на <a href="https://pns.hneu.edu.ua" target="_blank" rel="noreferrer">pns.hneu.edu.ua</a>. Пароль лишається на цьому комп'ютері.</p>
+        <label class="field"><span>Логін або ел. пошта</span><input type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+        <div class="with-button"><label class="field"><span>Пароль</span><input type="password" name="password" autocomplete="current-password" required></label><button type="button" class="text show">Показати</button></div>
+        <p class="note error" role="alert"></p>
+        <div class="actions"><button class="solid">Увійти</button><button type="button" class="text cancel" hidden>Скасувати</button></div>
+        <p class="note">Заходиш через Google і пароля не знаєш? Задай його на сторінці <a href="https://pns.hneu.edu.ua/login/forgot_password.php" target="_blank" rel="noreferrer">«Забули ім'я або пароль?»</a>, лист прийде на пошту.</p>
+      </form>
+    </div>
+  </section>
+
+  <section id="apps" aria-labelledby="apps-h">
+    <div class="n" aria-hidden="true">2</div>
+    <div>
+      <h2 id="apps-h" tabindex="-1">Застосунок</h2>
+      <p class="lead">Де ти спілкуєшся з ШІ. Можна підключити кілька.</p>
+      <ul class="rows" id="clients"></ul>
+      <p class="note" id="absent"></p>
+    </div>
+  </section>
+
+  <section id="try" aria-labelledby="try-h">
+    <div class="n" aria-hidden="true">3</div>
+    <div>
+      <h2 id="try-h">Спитай</h2>
+      <p class="lead">Відкрий у застосунку новий чат і напиши звичайними словами.</p>
+      <ul class="ask" id="ask"></ul>
+      <div class="actions"><button class="line" id="preview">Показати, що він відповість</button></div>
+      <p class="note error" id="preview-error" role="alert"></p>
+      <div class="answer" id="answer" role="status" hidden></div>
+    </div>
+  </section>
+
+  <section id="more" aria-labelledby="more-h" hidden>
+    <div class="n" aria-hidden="true"></div>
+    <div>
+      <h2 id="more-h">Додатково</h2>
+
+      <details id="submit">
+        <summary><b>Здача робіт</b><span class="small muted value"></span></summary>
+        <div>
+          <p class="small muted">Агент зможе здати роботу в ПНС: спершу покаже, що піде й що заміниться, а здасть лише після твого «так». Коли вимкнено, він тільки перевіряє роботу й дає посилання на завдання.</p>
+          <label class="switch"><input type="checkbox" role="switch"><span>Дозволити здавати роботи</span></label>
+          <p class="note"></p>
+        </div>
+      </details>
+
+      <details id="quiz">
+        <summary><b>Тести</b><span class="small muted value"></span></summary>
+        <div>
+          <p class="small muted">Агент зможе проходити тести в ПНС: почне після твого «так» і відправить лише після того, як ти переглянеш відповіді. Старт забирає спробу, а відправку не скасувати.</p>
+          <label class="switch"><input type="checkbox" role="switch"><span>Дозволити проходити тести</span></label>
+          <p class="note"></p>
+        </div>
+      </details>
+
+      <details id="folder">
+        <summary><b>Тека курсів</b><span class="small muted value"></span></summary>
+        <div>
+          <p class="small muted">Сюди агент складає умови, файли викладачів і твої роботи, коли ти кажеш «зроби лабу».</p>
+          <form novalidate>
+            <label class="field"><span>Шлях до теки</span><input type="text" name="courses_dir" spellcheck="false" autocomplete="off"></label>
+            <p class="note" role="status"></p>
+            <div class="actions"><button class="line">Зберегти</button></div>
+          </form>
+        </div>
+      </details>
+
+      <details id="others">
+        <summary><b>Інші акаунти ПНС</b><span class="small muted value"></span></summary>
+        <div>
+          <p class="small muted">Наприклад, друг, якому ти допомагаєш. У розмові кажи «що здати Каті», і агент подивиться її ПНС.</p>
+          <ul class="rows" id="people"></ul>
+          <form id="add" novalidate>
+            <label class="field"><span>Як ти називаєш цю людину</span><input type="text" name="aliases" placeholder="Катя, Катерина" autocomplete="off" required></label>
+            <label class="field"><span>Її логін або ел. пошта</span><input type="text" name="username" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+            <div class="with-button"><label class="field"><span>Її пароль від ПНС</span><input type="password" name="password" autocomplete="new-password" required></label><button type="button" class="text show">Показати</button></div>
+            <p class="note error" role="alert"></p>
+            <div class="actions"><button class="line">Додати акаунт</button></div>
+          </form>
+        </div>
+      </details>
+
+      <details id="doctor">
+        <summary><b>Щось не працює</b></summary>
+        <div>
+          <p class="small muted">Перевіримо вхід, ПНС, кабінет і підключення. Паролів у звіті немає, тож його можна скинути тому, хто допомагає.</p>
+          <div class="actions"><button class="line run">Перевірити</button><button class="text copy" hidden>Скопіювати звіт</button></div>
+          <pre role="status" hidden></pre>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <footer id="footer"></footer>
+</main>
+
+<script nonce="{{nonce}}">
+"use strict";
+const KEY = location.hash.slice(1);
+const $ = (sel, root = document) => root.querySelector(sel);
+const CHECK = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></svg>';
+const DOWN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg>';
+const ASK = ["що мені здати?", "які в мене предмети й скільки балів?", "що в мене сьогодні?", "зроби лабораторну 6 з веб-програмування"];
+let state, me = "";
+
+// Увесь текст іде через textContent, тож назви з ПНС розміткою не стануть.
+function el(tag, props = {}, ...kids) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids.filter((k) => k != null && k !== ""));
+  return node;
+}
+function icon(svg) { const t = document.createElement("template"); t.innerHTML = svg; return t.content.firstChild; }
+
+async function api(name, data = {}) {
+  let r;
+  try {
+    r = await fetch("/api/" + name, { method: "POST", headers: { "X-Pns-Key": KEY }, body: JSON.stringify(data) });
+  } catch { closed(); throw new Error("Вікно налаштувань уже закрите."); }
+  const out = await r.json();
+  if (r.status === 403) closed();
+  if (!r.ok) throw new Error(out.error);
+  return out;
+}
+function closed() { $("#closed").hidden = false; clearInterval(alive); $("main").inert = true; }
+const alive = setInterval(() => api("ping").catch(() => {}), 20000);
+addEventListener("pagehide", () => fetch("/api/bye", { method: "POST", headers: { "X-Pns-Key": KEY }, keepalive: true }));
+
+// Кнопка на час роботи: підпис каже, що відбувається, друге натискання нічого не зробить.
+async function busy(button, label, work) {
+  const was = button.textContent;
+  button.disabled = true; button.textContent = label;
+  try { return await work(); } finally { button.disabled = false; button.textContent = was; }
+}
+function say(node, text, error = false) { node.textContent = text; node.classList.toggle("error", error); }
+async function copy(button, text) {
+  await navigator.clipboard.writeText(text);
+  const was = button.textContent;
+  button.textContent = "Скопійовано"; setTimeout(() => { button.textContent = was; }, 1500);
+}
+
+// ── вхід ──
+function drawLogin() {
+  const main = state.accounts.find((a) => a.account === "default");
+  $("#title").textContent = main ? "Налаштування ПНС" : "Підключи ПНС до свого ШІ";
+  $("#intro").hidden = Boolean(main);
+  $("#login .n").replaceChildren(main ? icon(CHECK) : "1");
+  $("#me").hidden = !main || main.locked;
+  $("#form").hidden = Boolean(main);
+  $("#locked").hidden = !main?.locked;
+  if (main?.locked) {
+    $("#locked").textContent = `Логін ${main.username} задано в самому застосунку. Змінити: ` + (state.bundle
+      ? "Claude Desktop → Settings → Extensions → ПНС ХНЕУ."
+      : "рядки PNS_USERNAME і PNS_PASSWORD у його конфігу MCP.");
+  }
+  for (const id of ["#apps", "#try"]) $(id).classList.toggle("wait", !main);
+  for (const b of document.querySelectorAll("#apps button, #try button")) b.disabled = !main;
+  $("#more").hidden = !main;
+  return main;
+}
+async function whoami(main) {
+  $("#who").textContent = `${main.username}, перевіряю…`;
+  try {
+    me = (await api("check")).fullname;
+    $("#who").textContent = me ? `${me}, ${main.username}` : main.username;
+  } catch (e) {
+    $("#who").textContent = main.username;
+    if (main.locked) $("#locked").prepend(el("b", { textContent: e.message + " " }));
+    else openForm(main.username, e.message);
+  }
+}
+function openForm(username = "", error = "") {
+  const form = $("#form");
+  $("#me").hidden = true; form.hidden = false;
+  form.username.value = username; form.password.value = "";
+  $(".cancel", form).hidden = !state.accounts.length;
+  say($(".error", form) || $(".note", form), error, true);
+  (username ? form.password : form.username).focus();
+}
+$("#change").onclick = () => openForm(state.accounts.find((a) => a.account === "default").username);
+$("#form .cancel").onclick = () => { drawLogin(); $("#change").focus(); };
+$("#logout").onclick = async (e) => {
+  state = await busy(e.target, "Виходжу…", () => api("forget", { account: "default" }));
+  draw(); openForm();
+};
+$("#form").onsubmit = async (e) => {
+  e.preventDefault();
+  const form = e.target, note = $("[role=alert]", form);
+  say(note, "", true);
+  try {
+    const out = await busy($(".solid", form), "Входжу в ПНС…",
+      () => api("login", { username: form.username.value, password: form.password.value }));
+    form.reset(); state = out.state; me = out.fullname;
+    draw();
+    $("#who").textContent = `${me}, ${state.accounts.find((a) => a.account === "default").username}`;
+    $("#apps-h").focus();
+  } catch (err) { say(note, err.message, true); form.password.select(); }
+};
+for (const b of document.querySelectorAll(".show")) b.onclick = () => {
+  const input = $("input", b.parentElement), hide = input.type === "text";
+  input.type = hide ? "password" : "text"; b.textContent = hide ? "Показати" : "Сховати";
+};
+
+// ── застосунки ──
+const WORDS = {
+  off: ["Підключити", "Підключаю…"], other: ["Перепідключити", "Підключаю…"], broken: ["Полагодити", "Лагоджу…"],
+};
+function drawClients() {
+  $("#apps").hidden = state.bundle;
+  tick();
+  const here = state.clients.filter((c) => c.installed || c.state !== "off");
+  $("#clients").replaceChildren(...here.map((c) => row(c)));
+  const none = state.clients.filter((c) => !here.includes(c)).map((c) => c.title).join(", ");
+  const note = $("#absent");
+  note.replaceChildren();
+  if (!here.length) {
+    note.append("Не знайшов жодного застосунку. Найпростіше почати з ",
+      el("a", { href: "https://claude.ai/download", target: "_blank", rel: "noreferrer", textContent: "Claude Desktop" }),
+      ": встанови його й онови цю сторінку.");
+  } else if (none) note.append(`Ще можна підключити, якщо встановиш: ${none}.`);
+}
+function tick() { $("#apps .n").replaceChildren(state.clients.some((c) => c.state === "on") ? icon(CHECK) : "2"); }
+function row(c, done = "") {
+  const li = el("li");
+  const on = c.state === "on";
+  li.append(el("div", { className: "title" }, on ? icon(CHECK) : null, c.title));
+  const about = done || c.detail || (on ? "Підключено" : "");
+  if (about) li.append(el("div", { className: "about" + (["broken", "bad"].includes(c.state) ? " error" : "") }, about));
+  if (c.extension || c.state === "bad") return li;
+  const [label, wait] = WORDS[c.state] || ["Відключити", "Відключаю…"];
+  const b = el("button", { className: on ? "text side" : "line side", textContent: label });
+  b.setAttribute("aria-label", `${label} ${c.title}`);
+  b.onclick = async () => {
+    let out;
+    try { out = await busy(b, wait, () => api("connect", { client: c.id, on: !on })); }
+    catch (e) { out = { error: e.message }; }
+    const next = row(out.client || c, out.client ? (on ? "Відключено. " : "Підключено. ") + c.after : "");
+    if (out.client) { state.clients[state.clients.indexOf(c)] = out.client; tick(); }
+    if (out.error) {
+      next.append(el("p", { className: "about error wide", role: "alert", textContent: out.error }));
+      if (out.snippet) next.append(el("p", { className: "about wide", textContent: `Встав це вручну в ${out.where}:` }),
+        el("pre", { className: "wide", textContent: out.snippet }));
+    }
+    li.replaceWith(next);
+    $("button", next)?.focus();
+  };
+  li.append(b);
+  return li;
+}
+
+// ── приклади ──
+$("#ask").replaceChildren(...ASK.map((q) => el("li", {}, `«${q}»`)));
+// summary — markdown із заголовками ###, пунктами «- » і **жирним**
+function markdown(text) {
+  const out = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/^(#+ |- )?[\p{Extended_Pictographic}\uFE0F\s]+/u, "$1");
+    if (!line.trim()) continue;
+    const body = line.replace(/^(#+|-) /, "").split("**").map((t, i) => (i % 2 ? el("b", { textContent: t }) : t));
+    if (line.startsWith("- ")) {
+      if (out.at(-1)?.tagName !== "UL") out.push(el("ul"));
+      out.at(-1).append(el("li", {}, ...body));
+    } else out.push(el(line.startsWith("#") ? "h3" : "p", {}, ...body));
+  }
+  return out;
+}
+$("#preview").onclick = async (e) => {
+  say($("#preview-error"), "", true);
+  try {
+    const { text } = await busy(e.target, "Питаю ПНС…", () => api("preview"));
+    $("#answer").replaceChildren(...markdown(text));
+    $("#answer").hidden = false;
+  } catch (err) { say($("#preview-error"), err.message, true); }
+};
+
+// ── додатково ──
+for (const s of document.querySelectorAll("summary")) s.append(icon(DOWN));
+function drawMore() {
+  for (const [id, after] of [["submit", "Діє одразу."], ["quiz", "Перезапусти застосунок, щоб з'явились інструменти для тестів."]]) {
+    const box = $(`#${id} input`), locked = state[id + "_locked"];
+    box.checked = state[id]; box.disabled = locked;
+    $(`#${id} .value`).textContent = state[id] ? "дозволено" : "вимкнено";
+    const note = $(`#${id} .note`);
+    if (locked) say(note, "Це задано в самому застосунку, з якого відкрито вікно. Зміни там.");
+    box.onchange = async () => {
+      try { state = await api("options", { [id]: box.checked }); drawMore(); say(note, state[id] ? after : "Вимкнено."); }
+      catch (e) { box.checked = state[id]; say(note, e.message, true); }
+    };
+  }
+  $("#quiz").hidden = state.bundle;
+  $("#folder .value").textContent = state.courses_dir.split(/[\\/]/).at(-1);
+  $("#folder form").courses_dir.value = state.courses_dir;
+  $("#folder form").courses_dir.disabled = $("#folder button").disabled = state.courses_locked;
+  const people = state.accounts.filter((a) => a.account !== "default");
+  $("#others .value").textContent = people.length ? String(people.length) : "немає";
+  $("#people").replaceChildren(...people.map((a) => {
+    const b = el("button", { className: "text side", textContent: "Прибрати" });
+    b.setAttribute("aria-label", `Прибрати ${a.aliases || a.account}`);
+    b.onclick = async () => { state = await busy(b, "Прибираю…", () => api("forget", { account: a.account })); drawMore(); };
+    return el("li", {}, el("div", { className: "title" }, a.aliases || a.account), el("div", { className: "about" }, a.username), a.locked ? null : b);
+  }));
+}
+$("#folder form").onsubmit = async (e) => {
+  e.preventDefault();
+  const note = $("[role=status]", e.target);
+  try { state = await api("options", { courses_dir: e.target.courses_dir.value }); drawMore(); say(note, "Збережено."); }
+  catch (err) { say(note, err.message, true); }
+};
+$("#add").onsubmit = async (e) => {
+  e.preventDefault();
+  const form = e.target, note = $("[role=alert]", form);
+  say(note, "", true);
+  try {
+    const out = await busy($(".line", form), "Перевіряю вхід…", () => api("login", {
+      account: "new", aliases: form.aliases.value, username: form.username.value, password: form.password.value }));
+    form.reset(); state = out.state; drawMore();
+    say(note, `Додано: ${out.fullname}. Перезапусти застосунок, щоб агент знав це ім'я.`);
+  } catch (err) { say(note, err.message, true); }
+};
+$("#doctor .run").onclick = async (e) => {
+  const pre = $("#doctor pre"), copyButton = $("#doctor .copy");
+  try { pre.textContent = (await busy(e.target, "Перевіряю, до хвилини…", () => api("doctor"))).text; copyButton.hidden = false; }
+  catch (err) { pre.textContent = err.message; }
+  pre.hidden = false;
+};
+$("#doctor .copy").onclick = (e) => copy(e.target, $("#doctor pre").textContent);
+
+function draw() {
+  drawClients(); drawMore();
+  $("#try .n").textContent = state.bundle ? "2" : "3";
+  $("#footer").textContent = `pns-mcp ${state.version}. Налаштування лежать у ${state.file}. Цю вкладку можна закрити.`;
+  return drawLogin();
+}
+api("state").then((s) => {
+  state = s;
+  const main = draw();
+  if (main) whoami(main); else openForm();
+}).catch(() => {});
+</script>
+</body>
+</html>

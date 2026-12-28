@@ -8,17 +8,27 @@ from __future__ import annotations
 
 import subprocess
 import threading
+import tomllib
 from importlib.metadata import PackageNotFoundError, version
-from pathlib import Path
 
-PROJECT = Path(__file__).resolve().parents[2]
+from pns_mcp.config import PROJECT
 
-try:
-    __version__ = version("pns-mcp")
-except PackageNotFoundError:  # pragma: no cover — запуск без встановлення
-    __version__ = "0"
+HOW = "у теці pns-mcp виконай `uv run pns-mcp-setup --update`, потім перезапусти застосунок"
 
-_state: dict[str, str | bool | None] = {"behind": None, "checked": False, "branch": None}
+
+def _version() -> str:
+    try:
+        return version("pns-mcp")
+    except PackageNotFoundError:               # розширення Claude Desktop: код лежить текою, а не пакетом
+        try:
+            return tomllib.loads((PROJECT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        except (OSError, ValueError, KeyError):
+            return "0"
+
+
+__version__ = _version()
+
+_state: dict[str, str | bool | None] = {"behind": None, "branch": None}
 
 
 def _git(*args: str, timeout: float = 8.0) -> str:
@@ -27,6 +37,8 @@ def _git(*args: str, timeout: float = 8.0) -> str:
 
 
 def _check() -> None:
+    if not (PROJECT / ".git").exists():        # не клон: інакше git узяв би чужий репозиторій теками вище,
+        return                                 # а на Mac без git ще й відкрив би вікно «встановіть інструменти»
     try:
         branch = _git("rev-parse", "--abbrev-ref", "HEAD")
         if branch != "main":
@@ -37,8 +49,6 @@ def _check() -> None:
         _state["behind"] = local != remote and not _is_ancestor(remote, local)
     except Exception:  # noqa: BLE001 — нема git/мережі/доступу: оновлення просто не підкажемо
         pass
-    finally:
-        _state["checked"] = True
 
 
 def _is_ancestor(a: str, b: str) -> bool:
@@ -57,6 +67,5 @@ def start_check() -> None:
 def update_note() -> str:
     """Рядок для відповідей агента, якщо є новіша версія; інакше порожньо."""
     if _state["behind"]:
-        return ("ℹ️ Вийшла нова версія pns-mcp. Онови: у теці pns-mcp виконай "
-                "`uv run pns-mcp-setup --update`, потім перезапусти Claude.")
+        return f"ℹ️ Вийшла нова версія pns-mcp. Онови: {HOW}."
     return ""
