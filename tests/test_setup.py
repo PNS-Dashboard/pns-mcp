@@ -22,7 +22,8 @@ def test_password_survives_the_file(env_file, password):
 
 def test_write_keeps_the_rest_and_reads_notepad(env_file):
     env_file.parent.mkdir()
-    env_file.write_text("\ufeff# мій коментар\r\npns_username = 1\r\nPNS_MAX_PARALLEL=3\r\n", encoding="utf-8")
+    # байтами: у текстовому режимі Windows додала б до кожного \r\n ще один \r
+    env_file.write_bytes("\ufeff# мій коментар\r\npns_username = 1\r\nPNS_MAX_PARALLEL=3\r\n".encode("utf-8"))
     config.write({"PNS_USERNAME": "2", "PNS_PASSWORD": "b", "PNS_ALIASES": None})
     assert env_file.read_text(encoding="utf-8") == "# мій коментар\nPNS_USERNAME=2\nPNS_MAX_PARALLEL=3\nPNS_PASSWORD=b\n"
     if os.name != "nt":
