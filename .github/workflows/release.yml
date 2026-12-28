@@ -18,9 +18,23 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Tag matches the version in pyproject.toml
         run: test "v$(uv version --short)" = "$GITHUB_REF_NAME"
+      - name: Release notes
+        # спершу що завантажити й запустити, а зміни з CHANGELOG згорнуті: файли на сторінці йдуть одразу під текстом.
+        # Рядки одного пункту склеюємо: у релізах GitHub кожен перенос стає розривом рядка
+        run: |
+          news=$(awk -v v="${GITHUB_REF_NAME#v}" '/^## /{on=($2==v);next}
+            on{if (/^  [^ -]/) printf "%s", substr($0, 2); else printf "\n%s", $0}' CHANGELOG.md)
+          test -n "$news"      # версія без запису в CHANGELOG не виходить
+          sed "s/TAG/$GITHUB_REF_NAME/g" > notes.md <<'E'
+          **Claude Desktop:** завантаж [`pns-mcp.mcpb`](https://github.com/PNS-Dashboard/pns-mcp/releases/download/TAG/pns-mcp.mcpb) нижче, двічі клацни його, натисни Install і введи логін та пароль від ПНС.
+
+          **Cursor, VS Code, Codex та інші:** завантаж [«Source code (zip)»](https://github.com/PNS-Dashboard/pns-mcp/archive/refs/tags/TAG.zip) нижче, розпакуй і [запусти `install.cmd` (Windows) або `install.sh` (macOS, Linux)](https://github.com/PNS-Dashboard/pns-mcp#встановлення).
+
+          E
+          printf '<details><summary><b>Що нового</b></summary>\n\n%s\n\n</details>\n' "$news" >> notes.md
       - run: uv run python scripts/build_mcpb.py
       - run: uv run python scripts/smoke.py uvx uv@0.9.7 run --frozen --directory dist/mcpb server.py
       - run: uv run python scripts/build_skill.py
-      - run: gh release create "$GITHUB_REF_NAME" dist/*.mcpb dist/*.zip --verify-tag --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" dist/*.mcpb dist/*.zip --verify-tag --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
