@@ -4,7 +4,7 @@
 
 Тип "uv" (маніфест 0.4): Python і залежності ставить сам Claude Desktop, людині не треба
 ні терміналу, ні git — лише двічі клацнути файл і ввести логін і пароль ПНС у вікні.
-Версії Python і бібліотек — рівно ті, з якими пройшли тести (.python-version, uv.lock).
+Версії Python і бібліотек — рівно ті, з якими пройшли тести (3.12, uv.lock).
 Проходження тестів ПНС у розширення не винесено: вмикається лише у вікні налаштувань
 встановленої програми.
 Пакує офіційна утиліта `@anthropic-ai/mcpb` (через npx), вона ж перевіряє маніфест.
@@ -96,7 +96,9 @@ def main() -> int:
     (STAGE / "pyproject.toml").write_text(
         f'[project]\nname = "pns-mcp-bundle"\nversion = "{meta["version"]}"\n'
         f'requires-python = "{meta["requires-python"]}"\ndependencies = [\n{deps}\n]\n', encoding="utf-8")
-    shutil.copy(ROOT / ".python-version", STAGE / ".python-version")
+    # лише тут, не в корені: там цей файл змусив би uv під час оновлення клону перебудувати .venv
+    # просто під програмою, що працює
+    (STAGE / ".python-version").write_text("3.12\n", encoding="utf-8")
     shutil.copy(ROOT / "uv.lock", STAGE / "uv.lock")            # звідси uv бере версії, а зайве викине
     subprocess.run([shutil.which("uv") or "uv", "lock", "--quiet", "--directory", str(STAGE)], check=True)
     (STAGE / "manifest.json").write_text(

@@ -20,6 +20,8 @@ jobs:
         os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') || fromJSON('["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"      # та сама версія, що ставлять install.* і розширення
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
