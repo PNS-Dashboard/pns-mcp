@@ -1,7 +1,9 @@
 """Файл налаштувань, підключення застосунків і вікно налаштувань."""
 import json
 import os
+import re
 import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -181,6 +183,16 @@ def test_switches_and_folder(page, tmp_path):
     assert state["submit"] and not state["quiz"] and (tmp_path / "Курси").is_dir()
     assert not json.loads(page("api/options", {"submit": False})[1])["submit"]
     assert page("api/options", {"courses_dir": "просто слово"})[0] == 400
+
+
+def test_installer_returns_and_the_window_stays(tmp_path):
+    """Без клавіатури, як в агента: команда завершується, її вивід закрито, а вікно працює далі."""
+    done = subprocess.run([sys.executable, "-m", "pns_mcp.setup", "--from", str(tmp_path), "--no-browser"], timeout=30,
+                          stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    url, key = re.search(r"(http://127\.0\.0\.1:\d+/)#(\S+)", done.stdout).groups()
+    with urllib.request.urlopen(url, timeout=10) as r:
+        assert r.status == 200
+    urllib.request.urlopen(urllib.request.Request(url + "api/bye", b"{}", {"X-Pns-Key": key}), timeout=10).close()
 
 
 def test_closed_tab_ends_the_program(page):

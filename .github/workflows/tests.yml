@@ -73,7 +73,15 @@ jobs:
           python=("$tool"/bin/python "$tool"/Scripts/python.exe)
           for p in "${python[@]}"; do [ -x "$p" ] && break; done
           "$p" "Завантажене тут/scripts/smoke.py" "$(uv tool dir --bin)/pns-mcp"
-      - name: Second run updates in place
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: call "Завантажене тут\install.cmd" --version
+      - name: Second run, the way an agent does it — the command returns, the window stays
+        shell: bash
+        run: |
+          cd "Завантажене тут"
+          run=(bash install.sh); [ "$RUNNER_OS" = Windows ] && run=(cmd //c install.cmd)
+          out=$("${run[@]}" --no-browser < /dev/null); echo "$out"
+          curl -fsS -o /dev/null "$(grep -o 'http://127[^#]*' <<< "$out")"
+          [ "$RUNNER_OS" = Windows ] || exit 0
+          # програма працює, а натиснути Enter нікому: інсталятор має сказати про це й вийти, а не чекати
+          sleep 90 | "$HOME/.local/bin/pns-mcp.exe" & sleep 5
+          "${run[@]}" < /dev/null | tee busy.txt && exit 1
+          grep -q "закрий застосунок" busy.txt

@@ -19,6 +19,7 @@ try {
     while (Get-Process -Name 'pns-mcp' -ErrorAction SilentlyContinue) {
         Write-Host "`npns-mcp зараз працює в застосунку, і Windows не дасть його замінити."
         Write-Host 'Закрий застосунок повністю (Claude: правою кнопкою на значок біля годинника, потім Quit).'
+        if ([Console]::IsInputRedirected) { throw "закрий застосунок і двічі клацни $PSScriptRoot\install.cmd" }
         Read-Host 'Закрив? Натисни Enter' | Out-Null
     }
 

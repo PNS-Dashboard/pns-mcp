@@ -253,6 +253,19 @@ class Handler(BaseHTTPRequestHandler):
 
 # ── команда ───────────────────────────────────────────────────────────────────
 
+def launch(*flags: str) -> str:
+    """Відкрити вікно окремою програмою → його адреса. Вікно живе й тоді, коли той, хто його відкрив, уже
+    завершився: агент обриває команду, яка довго не повертається, а з нею закрилось би й вікно."""
+    env = {**config.outer_env(), "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8"}
+    quiet = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+    window = subprocess.Popen([sys.executable, "-m", "pns_mcp.setup", *flags], env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", **quiet)
+    for line in window.stdout:
+        if "http://127.0.0.1:" in line:
+            return line.strip()
+    raise RuntimeError("Вікно налаштувань не відкрилось. Запусти pns-mcp-setup, він покаже причину.")
+
+
 def update() -> None:
     """Свіжий код з GitHub і залежності; налаштувань не чіпає."""
     if not (config.PROJECT / ".git").exists():
@@ -281,6 +294,16 @@ def main() -> None:
         return update()
     if "--doctor" in args:
         return print(report({})["text"])
+    if "--from" in args:
+        url = launch(*(a for a in args if a == "--no-browser"))
+        return print(f"""
+pns-mcp {version.__version__} встановлено. У браузері відкрилось вікно налаштувань:
+
+  1. Увійди в ньому в ПНС. Пароль вводь лише там, у чат його не пиши.
+  2. Натисни «Підключити» біля свого застосунку.
+  3. Перезапусти застосунок, відкрий новий чат і напиши: що мені здати?
+
+Вікно не відкрилось? Встав у браузер цю адресу: {url}""")
     page = Page()
     threading.Thread(target=page.close_when_idle, daemon=True).start()
     print(f"Налаштування pns-mcp відкриваються в браузері.\nНе відкрились? Встав у браузер цю адресу:\n\n  {page.url}\n\n"

@@ -30,7 +30,6 @@ import json
 import logging
 import os
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -503,10 +502,8 @@ def open_settings() -> dict:
     """Відкрити в браузері людини вікно налаштувань pns-mcp: логін і пароль ПНС, ще акаунти, здача
     робіт, тека курсів, підключені застосунки, самоперевірка. Клич, коли людина хоче щось із цього
     змінити або ПНС не прийняв пароль. Вводить вона сама; пароля в чаті не проси."""
-    env = {**config.outer_env(), "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8"}
-    quiet = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
-    subprocess.Popen([sys.executable, "-m", "pns_mcp.setup"], env=env, stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **quiet)
+    from pns_mcp import setup
+    setup.launch()
     return {"opened": True, "next": "Скажи людині, що в браузері відкрилось вікно налаштувань ПНС. Зміни діють "
                                     "одразу; лише щоб з'явились інструменти для тестів, треба перезапустити застосунок."}
 

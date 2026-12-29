@@ -23,7 +23,7 @@
 | Вікно налаштувань: сторінка і її локальний сервер | `src/pns_mcp/setup.html`, `setup.py` |
 | Підключення до застосунків | `src/pns_mcp/clients.py` |
 | Самоперевірка, версія | `src/pns_mcp/doctor.py`, `version.py` |
-| Встановлення | `install.cmd` → `install.ps1`, `install.sh` |
+| Встановлення | промпт у `README.md` → `install.cmd` → `install.ps1`, `install.sh` |
 | Файл для Claude Desktop (`.mcpb`) | `scripts/build_mcpb.py` |
 | Хмарний конектор (не розгорнутий) | `src/pns_mcp/hosted.py`, `connector.py` |
 

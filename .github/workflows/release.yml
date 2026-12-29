@@ -28,7 +28,7 @@ jobs:
           sed "s/TAG/$GITHUB_REF_NAME/g" > notes.md <<'E'
           **Claude Desktop:** завантаж [`pns-mcp.mcpb`](https://github.com/PNS-Dashboard/pns-mcp/releases/download/TAG/pns-mcp.mcpb) нижче, двічі клацни його, натисни Install і введи логін та пароль від ПНС.
 
-          **Cursor, VS Code, Codex та інші:** завантаж [«Source code (zip)»](https://github.com/PNS-Dashboard/pns-mcp/archive/refs/tags/TAG.zip) нижче, розпакуй і [запусти `install.cmd` (Windows) або `install.sh` (macOS, Linux)](https://github.com/PNS-Dashboard/pns-mcp#встановлення).
+          **Cursor, VS Code, Codex та інші:** встав у чат [промпт із README](https://github.com/PNS-Dashboard/pns-mcp#встановлення), агент поставить усе сам.
 
           E
           printf '<details><summary><b>Що нового</b></summary>\n\n%s\n\n</details>\n' "$news" >> notes.md
