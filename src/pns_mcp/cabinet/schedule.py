@@ -71,8 +71,8 @@ def get_available(token: str, client: httpx.Client) -> dict:
 
 
 def _sched_date(text: str) -> str | None:
-    """'1 вересня 2025' → '2025-09-01'."""
-    m = _DATE_RE.search(text.lower())
+    """'1 вересня 2025' → '2025-09-01'. Кабінет пише «сiчня» і «квiтня» з латинською i."""
+    m = _DATE_RE.search(text.lower().replace("i", "і"))
     if not m:
         return None
     d, mon, y = m.groups()

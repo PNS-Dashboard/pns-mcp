@@ -215,6 +215,14 @@ def test_my_day_today_and_after_last_lesson():
     assert "більше немає" in evening and "Завтра" in evening and "ЛР 5" in evening
 
 
+def test_schedule_reads_months_typed_with_latin_i():
+    """Кабінет пише «сiчня» і «квiтня» з латинською i: без дати падало «що в мене сьогодні?»."""
+    from pns_mcp.cabinet.schedule import _sched_date
+
+    for day, date in (("11 січня 2027", "2027-01-11"), ("5 квітня 2027", "2027-04-05")):
+        assert _sched_date(day) == _sched_date(day.replace("і", "i")) == date
+
+
 def test_submit_off_by_default_and_journal(tmp_path, monkeypatch):
     from pns_mcp import server
     monkeypatch.delenv("PNS_ALLOW_SUBMIT", raising=False)
