@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -193,6 +194,12 @@ def test_installer_returns_and_the_window_stays(tmp_path):
     with urllib.request.urlopen(url, timeout=10) as r:
         assert r.status == 200
     urllib.request.urlopen(urllib.request.Request(url + "api/bye", b"{}", {"X-Pns-Key": key}), timeout=10).close()
+
+
+def test_window_does_not_wait_for_dns(monkeypatch):
+    """HTTPServer питає в DNS, як звати 127.0.0.1: на Mac у GitHub вікно чекало на це пів хвилини."""
+    monkeypatch.setattr(socket, "getfqdn", lambda *_: pytest.fail("вікно питає DNS"))
+    setup.Page().server_close()
 
 
 def test_closed_tab_ends_the_program(page):

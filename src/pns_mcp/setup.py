@@ -22,6 +22,7 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 from pns_mcp import clients, config, version
 
@@ -181,6 +182,11 @@ class Page(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.token = secrets.token_urlsafe(24)
         self.deadline = time.monotonic() + FIRST_OPEN
+
+    def server_bind(self) -> None:
+        """Без HTTPServer.server_bind: той питає в DNS, як звати 127.0.0.1, і деякі Mac чекають на це пів хвилини."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     @property
     def url(self) -> str:                    # ключ — після #: браузер не шле цю частину нікуди
